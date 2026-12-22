@@ -1,0 +1,6 @@
+{
+  "name": "Баньши",
+  "description": "Текстовая D&D/RPG-платформа с BYOK API-менеджером, конструктором листа персонажа под JSON-схему мира, конвейером Ведущего, памятью, фракциями и хрониками.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

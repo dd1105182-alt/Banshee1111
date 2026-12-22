@@ -1,0 +1,857 @@
+export const SCHEMA_VERSION = 1;
+
+export type AppRoute = 'hub' | 'table' | 'builder' | 'gm-chat' | 'api-settings';
+
+export type CampaignSubTab =
+  | 'play'
+  | 'overview'
+  | 'characters'
+  | 'chronicle'
+  | 'world'
+  | 'map'
+  | 'settings';
+
+export type ChronicleTab =
+  | 'sessions'
+  | 'memory'
+  | 'factions'
+  | 'stitch'
+  | 'saves'
+  | 'gallery';
+
+export type ProviderPreset = 'gemini' | 'deepseek' | 'openrouter' | 'groq' | 'custom';
+
+export interface ApiProfile {
+  id: string;
+  name: string;
+  preset: ProviderPreset;
+  baseUrl: string;
+  apiKey: string;
+  modelId: string;
+  temperature: number;
+  maxTokens: number;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface ApiSettings {
+  profiles: ApiProfile[];
+  activeProfileId: string;
+  useProxy: boolean;
+  fallbackEnabled: boolean;
+  useCustomGmProfile: boolean;
+  gmProfileId: string;
+  allowMockFallback: boolean;
+}
+
+export type ThemeId = 'noir' | 'parchment' | 'nordic' | 'light';
+export type FontId = 'serif' | 'lora' | 'sans';
+export type ColumnWidthId = 'narrow' | 'medium' | 'wide';
+export type RomanceLevel = 'off' | 'medium' | 'on';
+
+export interface ReadingSettings {
+  theme: ThemeId;
+  font: FontId;
+  fontSize: number;
+  columnWidth: ColumnWidthId;
+  showBackdrops: boolean;
+  showPortraits: boolean;
+  highlightNames: boolean;
+  suggestReplies: boolean;
+  romanceLevel: RomanceLevel;
+}
+
+export type EquipmentSlotKey =
+  | 'head'
+  | 'trinkets'
+  | 'outer'
+  | 'torso'
+  | 'hands'
+  | 'under'
+  | 'legs'
+  | 'feet'
+  | 'held';
+
+export type InstructionTargetAgent = 'judge' | 'narrator' | 'wounds' | 'states';
+export type InstructionLifecycle = 'equipped' | 'inventory' | 'effect' | 'until_hit' | 'combat_end';
+
+export interface AgentInstruction {
+  id: string;
+  targetAgent: InstructionTargetAgent;
+  instruction: string;
+  lifecycle: InstructionLifecycle;
+  remainingUses?: number;
+  sourceName?: string;
+}
+
+export interface DamageModifier {
+  id: string;
+  damageType: string;
+  mode: 'shift' | 'multiplier';
+  value: number;
+}
+
+export interface EquipmentItem {
+  id: string;
+  name: string;
+  slot: EquipmentSlotKey;
+  description: string;
+  modifier?: string;
+  damageModifiers?: DamageModifier[];
+  instructions?: AgentInstruction[];
+}
+
+export interface WorldStatDef {
+  key: string;
+  name: string;
+  min: number;
+  max: number;
+  defaultValue: number;
+  description: string;
+}
+
+export interface WorldSkillDef {
+  key: string;
+  name: string;
+  statKey: string;
+  description: string;
+}
+
+export interface WorldResourceDef {
+  key: string;
+  name: string;
+  unit: string;
+  min: number;
+  max: number;
+  initial: number;
+  description: string;
+}
+
+export type AbilityCooldownType = 'none' | 'combat' | 'scene' | 'day' | 'turns';
+
+export interface WorldTechniqueDef {
+  id: string;
+  name: string;
+  category: string;
+  cost: string;
+  description: string;
+  icon?: string;
+  judgeEffect?: string;
+  narratorNote?: string;
+  shortLine?: string;
+  checkStat?: string;
+  checkSkill?: string;
+  rollBonus?: string;
+  sceneBonus?: string;
+  isCustom?: boolean;
+  cooldownType?: AbilityCooldownType;
+  cooldownTurns?: number;
+  cooldownRemaining?: number;
+  instantEffect?: boolean;
+  instantEffectName?: string;
+  isAoe?: boolean;
+}
+
+export interface WorldParamGroup {
+  key: string;
+  label: string;
+  description: string;
+  options: { id: string; label: string; summary: string; bonus?: string }[];
+}
+
+export interface WorldQuestTemplate {
+  id: string;
+  title: string;
+  hook: string;
+  difficulty: 'Низкая' | 'Средняя' | 'Высокая';
+}
+
+export interface WorldSchema {
+  id: string;
+  title: string;
+  subtitle: string;
+  genre: string;
+  description: string;
+  backdropUrl: string;
+  accentTone: string;
+  calendarName: string;
+  months: string[];
+  worldParams: WorldParamGroup[];
+  stats: WorldStatDef[];
+  statPointsBudget: number;
+  skills: WorldSkillDef[];
+  skillPointsBudget: number;
+  equipmentOptions: Record<EquipmentSlotKey, EquipmentItem[]>;
+  resources: WorldResourceDef[];
+  techniques: WorldTechniqueDef[];
+  startingQuests: WorldQuestTemplate[];
+  defaultLocation: string;
+  isCustom?: boolean;
+  tone?: string;
+  currencyName?: string;
+  startingYear?: number;
+  startingDay?: number;
+  startingHour?: number;
+  startingWeather?: string;
+  startingLocations?: WorldLocation[];
+  startingFactions?: FactionState[];
+  startingEffects?: StatusEffect[];
+  defaultModules?: Partial<CampaignModules>;
+  agentRules?: string;
+  updatedAt?: string;
+}
+
+export type WoundStage = 'healthy' | 'scratch' | 'wound' | 'severe';
+
+export interface QuestRecord {
+  id: string;
+  title: string;
+  description: string;
+  status: 'active' | 'completed' | 'failed';
+  progress: string;
+}
+
+export interface ResourceState {
+  key: string;
+  name: string;
+  value: number;
+  min: number;
+  max: number;
+  unit: string;
+}
+
+export type CharacterImportance = 'background' | 'secondary' | 'key';
+
+export type FamilyRelationType = 'parent' | 'spouse' | 'child' | 'sibling';
+
+export interface FamilyRelation {
+  id: string;
+  targetId: string;
+  relationType: FamilyRelationType;
+  note?: string;
+  autoGenerated?: boolean;
+}
+
+export interface CharacterRelation {
+  id: string;
+  targetId: string;
+  facets: string[];
+  note?: string;
+}
+
+export interface ScheduleSlot {
+  id: string;
+  days: number[]; // 0=пн .. 6=вс
+  fromHour: number;
+  toHour: number;
+  activity: string;
+  place: string;
+}
+
+export type NpcGoalStatus = 'active' | 'closed' | 'failed' | 'archived' | 'quiet';
+
+export interface NpcGoal {
+  id: string;
+  title: string;
+  reward: number; // 0..6
+  status: NpcGoalStatus;
+  note?: string;
+}
+
+export interface WoundEntry {
+  id: string;
+  label: string;
+  severity: Exclude<WoundStage, 'healthy'>;
+  note?: string;
+}
+
+export type WoundIgnoreLevel = 'none' | 'partial' | 'full';
+export type WoundIgnoreScope = 'roll' | 'scene';
+
+export interface StatusEffect {
+  id: string;
+  name: string;
+  kind: 'buff' | 'debuff';
+  duration: string;
+  description: string;
+  skillMod?: string;
+  ignoreWoundPenalty?: WoundIgnoreLevel;
+  ignoreWoundScope?: WoundIgnoreScope;
+  instructions?: AgentInstruction[];
+}
+
+export interface CharacterProfile {
+  id: string;
+  name: string;
+  title: string;
+  isPlayer: boolean;
+  role?: 'player' | 'npc';
+  inParty: boolean;
+  inScene: boolean;
+  portraitUrl: string;
+  bio: string;
+  personality: string;
+  appearance: string;
+  wound: WoundStage;
+  worldParams: Record<string, string>;
+  stats: Record<string, number>;
+  skills: Record<string, number>;
+  equipment: Partial<Record<EquipmentSlotKey, EquipmentItem>>;
+  inventory: EquipmentItem[];
+  resources: ResourceState[];
+  techniques: WorldTechniqueDef[];
+  effects: StatusEffect[];
+  relationship?: string;
+  notes?: string;
+  locationId?: string;
+  alive: boolean;
+  importance?: CharacterImportance;
+  gender?: string;
+  birthDate?: string;
+  species?: string;
+  subspecies?: string;
+  count?: number;
+  speechStyle?: string;
+  hiddenGoals?: string;
+  appearanceTags?: string[];
+  relations?: CharacterRelation[];
+  family?: FamilyRelation[];
+  schedule?: ScheduleSlot[];
+  goals?: NpcGoal[];
+  wounds?: WoundEntry[];
+}
+
+export type ActionMode = 'action' | 'private' | 'ooc';
+
+export interface DiceRollRecord {
+  id: string;
+  formula: string;
+  rolls: number[];
+  modifier: number;
+  total: number;
+  label?: string;
+  timestamp: string;
+  kind?: 'dice' | 'check';
+  baseRoll?: number;
+  statName?: string;
+  statValue?: number;
+  skillName?: string;
+  skillValue?: number;
+  difficulty?: number;
+  chancePct?: number;
+  margin?: number;
+  success?: boolean;
+  woundPenaltyRaw?: number;
+  woundPenaltyApplied?: number;
+  woundPenaltyIgnored?: WoundIgnoreLevel;
+  woundPenaltySource?: string;
+}
+
+export type TurnPipelineStageId =
+  | 'queued'
+  | 'scene'
+  | 'judge'
+  | 'memory'
+  | 'writing'
+  | 'consequences';
+
+export type TurnStageStatus = 'pending' | 'active' | 'done' | 'skipped' | 'cancelled';
+
+export interface TurnStageUpdate {
+  stage: TurnPipelineStageId;
+  status: TurnStageStatus;
+  subtitle?: string;
+  roll?: DiceRollRecord;
+}
+
+export interface PipelineStepTrace {
+  id: string;
+  phase: 'pre' | 'gen' | 'post' | 'session';
+  label: string;
+  detail: string;
+  durationMs: number;
+  status: 'done' | 'skipped' | 'warn';
+}
+
+export interface TurnSnapshot {
+  wound: WoundStage;
+  resources: ResourceState[];
+  effects: StatusEffect[];
+  locationId: string;
+  calendarDay: number;
+  calendarHour: number;
+  quests: QuestRecord[];
+  alive?: boolean;
+  heroId?: string;
+  memories?: MemoryCard[];
+  offscreenEvents?: OffscreenEvent[];
+  deathCount?: number;
+}
+
+export interface TurnEntry {
+  id: string;
+  turnNumber: number;
+  mode: ActionMode | 'narrator' | 'system';
+  author: string;
+  text: string;
+  timestamp: string;
+  sessionNumber: number;
+  diceRoll?: DiceRollRecord;
+  suggestions?: string[];
+  rawResponse?: string;
+  parseWarning?: string;
+  appliedDeltas?: string[];
+  mercyTriggered?: boolean;
+  heroDied?: boolean;
+  pipelineTrace?: PipelineStepTrace[];
+  snapshotBefore?: TurnSnapshot;
+  isPrivate?: boolean;
+  appearedCharacters?: { id: string; name: string; tag: string }[];
+  inventoryChanges?: { name: string; action: 'added' | 'consumed'; quantity?: number }[];
+  aoeResults?: AoeTargetResult[];
+  abortedActions?: string[];
+}
+
+export interface AoeTargetResult {
+  targetId: string;
+  targetName: string;
+  damageType?: string;
+  baseStage: WoundStage;
+  finalStage: WoundStage;
+  modifierNote?: string;
+  abortedDeath?: boolean;
+}
+
+export interface CharacterTemplate {
+  id: string;
+  name: string;
+  title: string;
+  species?: string;
+  bio?: string;
+  personality?: string;
+  stats?: Record<string, number>;
+  skills?: Record<string, number>;
+}
+
+export interface RomancePreferences {
+  level: RomanceLevel;
+  boundaries?: string;
+  tropes?: string[];
+}
+
+export type CompressionLevel = 'none' | 'gentle' | 'dense' | 'hard';
+
+export interface MemoryCard {
+  id: string;
+  title: string;
+  content: string;
+  compression: CompressionLevel;
+  importance: 1 | 2 | 3 | 4 | 5;
+  turnRange: string;
+  tags: string[];
+  pinned: boolean;
+  updatedAt: string;
+}
+
+export interface FactionState {
+  id: string;
+  name: string;
+  summary: string;
+  attitude: number; // -100..100
+  influence: number; // 0..100
+  goal: string;
+  status: string;
+  locationId?: string;
+}
+
+export interface WorldCalendarEvent {
+  id: string;
+  day: number;
+  monthIndex: number;
+  year: number;
+  hour?: number;
+  minute?: number;
+  title: string;
+  description: string;
+  factionName?: string;
+  status: 'scheduled' | 'done' | 'archived';
+  recurrence?: 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+  checkCondition?: string;
+  heroParticipates?: boolean;
+}
+
+export interface OffscreenEvent {
+  id: string;
+  turnNumber: number;
+  factionName: string;
+  summary: string;
+  impact: string;
+}
+
+export interface LocationRoom {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface LocationStorage {
+  id: string;
+  name: string;
+  description: string;
+  contents: string;
+  upkeepResource?: string;
+  upkeepCost?: number;
+}
+
+export interface WorldLocation {
+  id: string;
+  name: string;
+  region: string;
+  description: string;
+  atmosphere: string;
+  x: number; // 0..100
+  y: number; // 0..100
+  discovered: boolean;
+  connections: string[];
+  ownerId?: string;
+  rooms?: LocationRoom[];
+  storages?: LocationStorage[];
+}
+
+export interface LoreEntry {
+  id: string;
+  title: string;
+  category: string;
+  content: string;
+  known: boolean;
+}
+
+export interface AdultContentSettings {
+  enabled: boolean;
+  frequency: number; // 0..100
+}
+
+export interface LoveAtFirstSightSettings {
+  enabled: boolean;
+  chance: number; // 0..100
+  oppositeGenderOnly: boolean;
+  cooldownTurns: number;
+  maxTriggers: number; // 0 = unlimited
+  triggeredCount: number;
+  lastTriggeredTurn: number;
+}
+
+export type GameDifficulty = 'no_rules' | 'easy' | 'medium' | 'hard' | 'nightmare';
+
+export interface CampaignModules {
+  difficulty?: GameDifficulty;
+  ironMan?: boolean;
+  ironManLockedOut?: boolean; // Once disabled after campaign start, permanently off
+  lifestyleEnabled?: boolean; // Быт (ежедневное списание денег и еды)
+  familyTreeEnabled?: boolean; // Семейное древо (UI только у NPC)
+  relayEnabled: boolean; // Эстафета (продолжение после гибели)
+  mercyEnabled: boolean; // Пощада (шанс пощады)
+  mercyChance: number;
+  mercyUsedCount?: number;
+  gachaSetupPending?: boolean;
+  compressionLevel: CompressionLevel;
+  worldRuleToggles: {
+    antiMetagame: boolean;
+    gachaSystem: boolean;
+    hardcoreWounds: boolean;
+    slowTravel: boolean;
+    scarceResources: boolean;
+    dynamicFactions: boolean;
+  };
+  customPromptNote: string;
+  adultContent?: AdultContentSettings;
+  loveAtFirstSight?: LoveAtFirstSightSettings;
+  worldRevolvesAroundYou?: boolean;
+}
+
+export interface CampaignSave {
+  id: string;
+  label: string;
+  turnNumber: number;
+  timestamp: string;
+  locationName: string;
+  summary: string;
+}
+
+export interface GalleryItem {
+  id: string;
+  title: string;
+  caption: string;
+  url: string;
+  turnNumber: number;
+  kind: 'scene' | 'portrait' | 'artifact';
+}
+
+export interface GmChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: string;
+  includedTurns?: boolean;
+  rawResponse?: string;
+}
+
+export interface CalendarState {
+  year: number;
+  monthIndex: number;
+  day: number;
+  hour: number;
+  weather: string;
+  seasonNote: string;
+}
+
+export interface SessionMeta {
+  number: number;
+  title: string;
+  summary: string;
+  startedAt: string;
+  turnFrom: number;
+  turnTo: number;
+}
+
+export type GmControlMode = 'auto' | 'confirm_critical' | 'suggest_only';
+
+export type PactPartyType = 'self' | 'familiar' | 'npc' | 'entity';
+export type PactStatus =
+  | 'draft'
+  | 'evaluating'
+  | 'counteroffer'
+  | 'active'
+  | 'fulfilled'
+  | 'violated'
+  | 'rejected';
+
+export type PactPenaltySeverity = 'death' | 'critical_maim' | 'worse_than_death' | 'ruin';
+export type PactCostKind = 'item' | 'ability' | 'wound_limb' | 'resource' | 'restriction';
+export type PactRewardKind = 'ability' | 'sub_ability' | 'upgrade' | 'item' | 'effect';
+
+export interface PactTermCost {
+  id: string;
+  kind: PactCostKind;
+  label: string;
+  targetName?: string;
+  amount?: number;
+  woundSeverity?: Exclude<WoundStage, 'healthy'>;
+}
+
+export interface PactTermReward {
+  id: string;
+  kind: PactRewardKind;
+  label: string;
+  description?: string;
+  category?: string;
+  modifier?: string;
+  isAoe?: boolean;
+  instantEffect?: boolean;
+  targetAbilityName?: string;
+}
+
+export interface PactVerdict {
+  timestamp: string;
+  decision: 'accepted' | 'counteroffer' | 'rejected';
+  score: number;
+  reasoning: string;
+  costSummary: string;
+  rewardSummary: string;
+  counterOfferNote?: string;
+  usedLiveModel: boolean;
+}
+
+export interface PactCounterOffer {
+  note: string;
+  suggestedExtraCost?: string;
+  suggestedReducedReward?: string;
+}
+
+export interface PactViolationRecord {
+  id: string;
+  pactId: string;
+  pactTitle: string;
+  turnNumber: number;
+  timestamp: string;
+  reason: string;
+  severity: PactPenaltySeverity;
+  wasHidden: boolean;
+  appliedSummary: string;
+}
+
+export interface PactRecord {
+  id: string;
+  title: string;
+  partyType: PactPartyType;
+  partyName: string;
+  partyCharacterId?: string;
+  costs: PactTermCost[];
+  rewards: PactTermReward[];
+  conditions: string;
+  penaltyHidden: boolean;
+  penaltySeverity: PactPenaltySeverity;
+  penaltyDescription: string;
+  status: PactStatus;
+  createdAt: string;
+  updatedAt: string;
+  activatedAtTurn?: number;
+  verdict?: PactVerdict;
+  counterOffer?: PactCounterOffer;
+  violationKeywords?: string[];
+}
+
+export type GmOperationType =
+  | 'character.upsert'
+  | 'character.archive'
+  | 'character.ability'
+  | 'character.effect'
+  | 'character.inventory'
+  | 'character.resource'
+  | 'quest.upsert'
+  | 'quest.archive'
+  | 'faction.upsert'
+  | 'calendar.update'
+  | 'calendar.event'
+  | 'memory.upsert'
+  | 'memory.delete'
+  | 'lore.upsert'
+  | 'map.move'
+  | 'map.location'
+  | 'scene.update'
+  | 'module.update'
+  | 'template.upsert'
+  | 'abilityCatalog.upsert'
+  | 'effectCatalog.upsert'
+  | 'offscreen.upsert'
+  | 'pact.upsert'
+  | 'romance.update';
+
+export interface GmOperation {
+  id: string;
+  type: GmOperationType;
+  target: string;
+  summary: string;
+  critical: boolean;
+  payload: Record<string, unknown>;
+}
+
+export interface RejectedGmOperation {
+  id: string;
+  rawType: string;
+  reason: string;
+  rawJson: string;
+}
+
+export interface GmAuditEntry {
+  id: string;
+  timestamp: string;
+  source: 'turn' | 'gm-chat';
+  turnNumber: number;
+  type: GmOperationType | 'blocked';
+  target: string;
+  summary: string;
+  before: string;
+  after: string;
+  status: 'applied' | 'pending' | 'rejected' | 'rolled_back';
+  path?: string;
+  agent?: string;
+  reason?: string;
+  snapshotJson?: string;
+}
+
+export interface GmPendingBatch {
+  id: string;
+  timestamp: string;
+  source: 'turn' | 'gm-chat';
+  turnNumber: number;
+  reason: string;
+  operations: GmOperation[];
+}
+
+export interface GmMutationSnapshot {
+  id: string;
+  timestamp: string;
+  turnNumber: number;
+  source: 'turn' | 'gm-chat';
+  summary: string;
+  stateJson: string;
+}
+
+export interface GmLastPacketReport {
+  timestamp: string;
+  source: 'turn' | 'gm-chat';
+  rawPacket: string;
+  acceptedCount: number;
+  pendingCount: number;
+  rejected: RejectedGmOperation[];
+}
+
+export interface Campaign {
+  id: string;
+  worldId: string;
+  title: string;
+  subtitle: string;
+  backdropUrl: string;
+  createdAt: string;
+  updatedAt: string;
+  currentSession: number;
+  currentLocationId: string;
+  calendar: CalendarState;
+  sceneAtmosphere: string;
+  turnCount: number;
+  sessions: SessionMeta[];
+  characters: CharacterProfile[];
+  quests: QuestRecord[];
+  turns: TurnEntry[];
+  memories: MemoryCard[];
+  factions: FactionState[];
+  offscreenEvents: OffscreenEvent[];
+  locations: WorldLocation[];
+  lore: LoreEntry[];
+  saves: CampaignSave[];
+  gallery: GalleryItem[];
+  gmChat: GmChatMessage[];
+  modules: CampaignModules;
+  lastStitchSummary?: string;
+  calendarEvents?: WorldCalendarEvent[];
+  gmControlMode?: GmControlMode;
+  gmAuditLog?: GmAuditEntry[];
+  gmPendingBatches?: GmPendingBatch[];
+  gmLastSnapshot?: GmMutationSnapshot;
+  lastGmPacket?: GmLastPacketReport;
+  characterTemplates?: CharacterTemplate[];
+  abilityCatalog?: WorldTechniqueDef[];
+  effectCatalog?: StatusEffect[];
+  romancePreferences?: RomancePreferences;
+  pacts?: PactRecord[];
+  pactViolations?: PactViolationRecord[];
+  playTimeMinutes: number;
+  deathCount: number;
+}
+
+export interface AppState {
+  schemaVersion: number;
+  apiSettings: ApiSettings;
+  readingSettings: ReadingSettings;
+  worlds: WorldSchema[];
+  campaigns: Campaign[];
+  activeCampaignId: string | null;
+}
+
+export interface EquipmentSlotMeta {
+  key: EquipmentSlotKey;
+  label: string;
+}
+
+export const EQUIPMENT_SLOTS: EquipmentSlotMeta[] = [
+  { key: 'head', label: 'Голова' },
+  { key: 'trinkets', label: 'Мелочи' },
+  { key: 'outer', label: 'Верхний слой' },
+  { key: 'torso', label: 'Торс' },
+  { key: 'hands', label: 'Кисти' },
+  { key: 'under', label: 'Бельё' },
+  { key: 'legs', label: 'Ноги' },
+  { key: 'feet', label: 'Обувь' },
+  { key: 'held', label: 'В руках' },
+];

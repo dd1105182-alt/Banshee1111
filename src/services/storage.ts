@@ -1,0 +1,801 @@
+import {
+  SCHEMA_VERSION,
+  type ApiProfile,
+  type AppState,
+  type Campaign,
+  type CampaignModules,
+  type CharacterProfile,
+  type ReadingSettings,
+} from '../types/index.ts';
+import { INITIAL_STATE } from '../data/seedState.ts';
+import { migrateWorldSchema } from './worlds.ts';
+
+const STORAGE_KEY = 'banshee_chronicle_state_v1';
+const CORRUPT_BACKUP_KEY = 'banshee_chronicle_corrupt_backup_v1';
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const domErr = err as { name?: string; code?: number };
+  return (
+    domErr.name === 'QuotaExceededError' ||
+    domErr.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    domErr.code === 22 ||
+    domErr.code === 1014
+  );
+}
+
+const DEFAULT_MODULES: CampaignModules = {
+  difficulty: 'medium',
+  ironMan: false,
+  ironManLockedOut: false,
+  lifestyleEnabled: false,
+  familyTreeEnabled: false,
+  relayEnabled: true,
+  mercyEnabled: true,
+  mercyChance: 35,
+  mercyUsedCount: 0,
+  gachaSetupPending: false,
+  compressionLevel: 'gentle',
+  worldRuleToggles: {
+    antiMetagame: true,
+    gachaSystem: false,
+    hardcoreWounds: false,
+    slowTravel: true,
+    scarceResources: false,
+    dynamicFactions: true,
+  },
+  customPromptNote: '',
+  adultContent: {
+    enabled: false,
+    frequency: 0,
+  },
+  loveAtFirstSight: {
+    enabled: false,
+    chance: 20,
+    oppositeGenderOnly: true,
+    cooldownTurns: 6,
+    maxTriggers: 3,
+    triggeredCount: 0,
+    lastTriggeredTurn: -999,
+  },
+  worldRevolvesAroundYou: false,
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown, fallback: string): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function asBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function asArray<T>(value: unknown, fallback: T[]): T[] {
+  return Array.isArray(value) ? (value as T[]) : fallback;
+}
+
+function migrateProfile(raw: unknown, idx: number): ApiProfile | null {
+  if (!isRecord(raw)) return null;
+  const presetRaw = raw.preset;
+  const preset: ApiProfile['preset'] =
+    presetRaw === 'gemini' ||
+    presetRaw === 'deepseek' ||
+    presetRaw === 'openrouter' ||
+    presetRaw === 'groq' ||
+    presetRaw === 'custom'
+      ? presetRaw
+      : 'openrouter';
+
+  return {
+    id: asString(raw.id, `prof_migrated_${idx}`),
+    name: asString(raw.name, `Профиль ${idx + 1}`),
+    preset,
+    baseUrl: asString(raw.baseUrl, 'https://openrouter.ai/api/v1'),
+    apiKey: asString(raw.apiKey, ''),
+    modelId: asString(raw.modelId, 'google/gemini-2.5-flash'),
+    temperature: Math.min(Math.max(asNumber(raw.temperature, 0.85), 0), 2),
+    maxTokens: Math.min(Math.max(asNumber(raw.maxTokens, 1600), 128), 32768),
+    enabled: asBoolean(raw.enabled, true),
+    priority: Math.max(1, asNumber(raw.priority, idx + 1)),
+  };
+}
+
+function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
+  if (!isRecord(raw)) return null;
+  const woundRaw = raw.wound;
+  const wound: CharacterProfile['wound'] =
+    woundRaw === 'healthy' ||
+    woundRaw === 'scratch' ||
+    woundRaw === 'wound' ||
+    woundRaw === 'severe'
+      ? woundRaw
+      : 'healthy';
+
+  return {
+    id: asString(raw.id, `char_${idx}_${Date.now()}`),
+    name: asString(raw.name, 'Безымянный персонаж'),
+    title: asString(raw.title, ''),
+    isPlayer: asBoolean(raw.isPlayer, idx === 0),
+    role: raw.role === 'player' || raw.role === 'npc' ? raw.role : asBoolean(raw.isPlayer, idx === 0) ? 'player' : 'npc',
+    inParty: asBoolean(raw.inParty, idx === 0),
+    inScene: asBoolean(raw.inScene, idx === 0),
+    portraitUrl: asString(raw.portraitUrl, ''),
+    bio: asString(raw.bio, ''),
+    personality: asString(raw.personality, ''),
+    appearance: asString(raw.appearance, ''),
+    wound,
+    worldParams: isRecord(raw.worldParams)
+      ? (raw.worldParams as Record<string, string>)
+      : {},
+    stats: isRecord(raw.stats) ? (raw.stats as Record<string, number>) : {},
+    skills: isRecord(raw.skills) ? (raw.skills as Record<string, number>) : {},
+    equipment: isRecord(raw.equipment)
+      ? (raw.equipment as CharacterProfile['equipment'])
+      : {},
+    inventory: asArray(raw.inventory, []).filter(isRecord) as unknown as CharacterProfile['inventory'],
+    resources: asArray<unknown>(raw.resources, [])
+      .filter(isRecord)
+      .map((r, rIdx) => {
+        const min = asNumber(r.min, 0);
+        const max = Math.max(min, asNumber(r.max, 100));
+        const value = Math.min(Math.max(asNumber(r.value, max), min), max);
+        return {
+          key: asString(r.key, `res_${rIdx}`),
+          name: asString(r.name, 'Ресурс'),
+          value,
+          min,
+          max,
+          unit: asString(r.unit, ''),
+        };
+      }),
+    techniques: asArray(raw.techniques, []).filter(isRecord) as unknown as CharacterProfile['techniques'],
+    effects: asArray(raw.effects, []).filter(isRecord) as unknown as CharacterProfile['effects'],
+    relationship: typeof raw.relationship === 'string' ? raw.relationship : undefined,
+    notes: typeof raw.notes === 'string' ? raw.notes : undefined,
+    locationId: typeof raw.locationId === 'string' ? raw.locationId : undefined,
+    alive: asBoolean(raw.alive, true),
+    importance:
+      raw.importance === 'background' || raw.importance === 'secondary' || raw.importance === 'key'
+        ? raw.importance
+        : undefined,
+    gender: typeof raw.gender === 'string' ? raw.gender : undefined,
+    birthDate: typeof raw.birthDate === 'string' ? raw.birthDate : undefined,
+    species: typeof raw.species === 'string' ? raw.species : undefined,
+    subspecies: typeof raw.subspecies === 'string' ? raw.subspecies : undefined,
+    count: typeof raw.count === 'number' && Number.isFinite(raw.count) ? Math.max(1, Math.round(raw.count)) : undefined,
+    speechStyle: typeof raw.speechStyle === 'string' ? raw.speechStyle : undefined,
+    hiddenGoals: typeof raw.hiddenGoals === 'string' ? raw.hiddenGoals : undefined,
+    appearanceTags: Array.isArray(raw.appearanceTags)
+      ? raw.appearanceTags.filter((t): t is string => typeof t === 'string')
+      : undefined,
+    relations: Array.isArray(raw.relations)
+      ? (raw.relations.filter(isRecord) as unknown as CharacterProfile['relations'])
+      : undefined,
+    family: Array.isArray(raw.family)
+      ? (raw.family
+          .filter(isRecord)
+          .filter((entry) => typeof entry.targetId === 'string')
+          .map((entry, fIdx) => {
+            const rt = entry.relationType;
+            const relationType =
+              rt === 'parent' || rt === 'spouse' || rt === 'child' || rt === 'sibling'
+                ? rt
+                : 'sibling';
+            return {
+              id: asString(entry.id, `fam_${idx}_${fIdx}`),
+              targetId: asString(entry.targetId, ''),
+              relationType,
+              note: typeof entry.note === 'string' ? entry.note : undefined,
+              autoGenerated: typeof entry.autoGenerated === 'boolean' ? entry.autoGenerated : undefined,
+            };
+          }))
+      : undefined,
+    schedule: Array.isArray(raw.schedule)
+      ? (raw.schedule.filter(isRecord) as unknown as CharacterProfile['schedule'])
+      : undefined,
+    goals: Array.isArray(raw.goals)
+      ? (raw.goals.filter(isRecord) as unknown as CharacterProfile['goals'])
+      : undefined,
+    wounds: Array.isArray(raw.wounds)
+      ? (raw.wounds.filter(isRecord) as unknown as CharacterProfile['wounds'])
+      : undefined,
+  };
+}
+
+export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; migrated: boolean } | null {
+  if (!isRecord(raw)) return null;
+  const now = new Date().toISOString();
+  let migrated = false;
+
+  const rawModules = isRecord(raw.modules) ? raw.modules : null;
+  if (!rawModules) migrated = true;
+  const rawToggles =
+    rawModules && isRecord(rawModules.worldRuleToggles)
+      ? rawModules.worldRuleToggles
+      : null;
+  if (!rawToggles) migrated = true;
+
+  const compRaw = rawModules?.compressionLevel;
+  const compressionLevel: CampaignModules['compressionLevel'] =
+    compRaw === 'none' || compRaw === 'gentle' || compRaw === 'dense' || compRaw === 'hard'
+      ? compRaw
+      : DEFAULT_MODULES.compressionLevel;
+
+  const diffRaw = rawModules?.difficulty;
+  const parsedDifficulty: NonNullable<CampaignModules['difficulty']> =
+    diffRaw === 'no_rules' ||
+    diffRaw === 'easy' ||
+    diffRaw === 'medium' ||
+    diffRaw === 'hard' ||
+    diffRaw === 'nightmare'
+      ? diffRaw
+      : 'medium';
+  const ironMan = asBoolean(rawModules?.ironMan, false);
+  const ironManLockedOut = asBoolean(rawModules?.ironManLockedOut, false);
+  const modules: CampaignModules = {
+    difficulty: ironMan ? 'nightmare' : parsedDifficulty,
+    ironMan,
+    ironManLockedOut,
+    lifestyleEnabled: asBoolean(rawModules?.lifestyleEnabled, false),
+    familyTreeEnabled: asBoolean(rawModules?.familyTreeEnabled, false),
+    relayEnabled: asBoolean(rawModules?.relayEnabled, DEFAULT_MODULES.relayEnabled),
+    mercyEnabled: asBoolean(rawModules?.mercyEnabled, DEFAULT_MODULES.mercyEnabled),
+    mercyChance: Math.min(Math.max(asNumber(rawModules?.mercyChance, DEFAULT_MODULES.mercyChance), 0), 100),
+    mercyUsedCount: Math.max(0, Math.round(asNumber(rawModules?.mercyUsedCount, 0))),
+    gachaSetupPending: asBoolean(rawModules?.gachaSetupPending, false),
+    compressionLevel,
+    worldRuleToggles: {
+      antiMetagame: asBoolean(rawToggles?.antiMetagame, DEFAULT_MODULES.worldRuleToggles.antiMetagame),
+      gachaSystem: asBoolean(rawToggles?.gachaSystem, DEFAULT_MODULES.worldRuleToggles.gachaSystem),
+      hardcoreWounds: asBoolean(rawToggles?.hardcoreWounds, DEFAULT_MODULES.worldRuleToggles.hardcoreWounds),
+      slowTravel: asBoolean(rawToggles?.slowTravel, DEFAULT_MODULES.worldRuleToggles.slowTravel),
+      scarceResources: asBoolean(rawToggles?.scarceResources, DEFAULT_MODULES.worldRuleToggles.scarceResources),
+      dynamicFactions: asBoolean(rawToggles?.dynamicFactions, DEFAULT_MODULES.worldRuleToggles.dynamicFactions),
+    },
+    customPromptNote: asString(rawModules?.customPromptNote, ''),
+    adultContent: (() => {
+      const rawAdult = isRecord(rawModules?.adultContent) ? rawModules.adultContent : null;
+      return {
+        enabled: asBoolean(rawAdult?.enabled, false),
+        frequency: Math.min(Math.max(asNumber(rawAdult?.frequency, 0), 0), 100),
+      };
+    })(),
+    loveAtFirstSight: (() => {
+      const rawLove = isRecord(rawModules?.loveAtFirstSight) ? rawModules.loveAtFirstSight : null;
+      return {
+        enabled: asBoolean(rawLove?.enabled, false),
+        chance: Math.min(Math.max(asNumber(rawLove?.chance, 20), 0), 100),
+        oppositeGenderOnly: asBoolean(rawLove?.oppositeGenderOnly, true),
+        cooldownTurns: Math.min(Math.max(asNumber(rawLove?.cooldownTurns, 6), 0), 100),
+        maxTriggers: Math.min(Math.max(asNumber(rawLove?.maxTriggers, 3), 0), 50),
+        triggeredCount: Math.max(0, asNumber(rawLove?.triggeredCount, 0)),
+        lastTriggeredTurn: asNumber(rawLove?.lastTriggeredTurn, -999),
+      };
+    })(),
+    worldRevolvesAroundYou: asBoolean(rawModules?.worldRevolvesAroundYou, false),
+  };
+
+  const rawCalendar = isRecord(raw.calendar) ? raw.calendar : null;
+  if (!rawCalendar) migrated = true;
+
+  const rawCharacters = Array.isArray(raw.characters) ? raw.characters : [];
+  if (!Array.isArray(raw.characters)) migrated = true;
+  const characters = rawCharacters
+    .map((entry, cIdx) => {
+      if (isRecord(entry) && (typeof entry.alive !== 'boolean' || !Array.isArray(entry.techniques))) {
+        migrated = true;
+      }
+      return migrateCharacter(entry, cIdx);
+    })
+    .filter((entry): entry is CharacterProfile => entry !== null);
+
+  if (
+    !Array.isArray(raw.memories) ||
+    !Array.isArray(raw.offscreenEvents) ||
+    !Array.isArray(raw.gallery) ||
+    !Array.isArray(raw.gmChat) ||
+    !Array.isArray(raw.calendarEvents) ||
+    !Array.isArray(raw.gmAuditLog) ||
+    !Array.isArray(raw.gmPendingBatches) ||
+    typeof raw.gmControlMode !== 'string' ||
+    typeof raw.deathCount !== 'number'
+  ) {
+    migrated = true;
+  }
+
+  const locations = asArray<Campaign['locations'][number]>(raw.locations, []).filter(isRecord) as unknown as Campaign['locations'];
+  const validLocIds = new Set(locations.map((l) => l.id));
+  const rawLocationId = asString(raw.currentLocationId, locations[0]?.id ?? 'loc_start');
+  const currentLocationId =
+    locations.length > 0 && !validLocIds.has(rawLocationId)
+      ? locations[0].id
+      : rawLocationId;
+  if (rawLocationId !== currentLocationId) migrated = true;
+
+  const normalizedCharacters = characters.map((ch) => {
+    if (locations.length > 0 && ch.locationId && !validLocIds.has(ch.locationId)) {
+      migrated = true;
+      return { ...ch, locationId: currentLocationId };
+    }
+    return ch;
+  });
+
+  const factions = asArray<unknown>(raw.factions, [])
+    .filter(isRecord)
+    .map((fac, fIdx) => {
+      const rawFacLoc = typeof fac.locationId === 'string' ? fac.locationId : undefined;
+      const fallbackLoc = locations[fIdx % Math.max(1, locations.length)]?.id;
+      const locationId =
+        locations.length > 0
+          ? rawFacLoc && validLocIds.has(rawFacLoc)
+            ? rawFacLoc
+            : fallbackLoc
+          : rawFacLoc;
+      if (rawFacLoc !== locationId) migrated = true;
+      return {
+        ...(fac as unknown as Campaign['factions'][number]),
+        id: asString(fac.id, `fac_${fIdx}_${Date.now()}`),
+        name: asString(fac.name, `Фракция ${fIdx + 1}`),
+        summary: asString(fac.summary, ''),
+        attitude: Math.min(Math.max(asNumber(fac.attitude, 0), -100), 100),
+        influence: Math.min(Math.max(asNumber(fac.influence, 30), 0), 100),
+        status: asString(fac.status, ''),
+        locationId,
+      };
+    });
+
+  const turns = (asArray<Campaign['turns'][number]>(raw.turns, []) as unknown[]).filter(
+    (item): item is Campaign['turns'][number] => isRecord(item) && typeof item.text === 'string',
+  );
+  const computedTurnCount =
+    typeof raw.turnCount === 'number' && Number.isFinite(raw.turnCount)
+      ? Math.max(0, raw.turnCount)
+      : turns.reduce((max, t) => (typeof t.turnNumber === 'number' ? Math.max(max, t.turnNumber) : max), 0);
+
+  const calendarEvents: NonNullable<Campaign['calendarEvents']> = asArray<unknown>(raw.calendarEvents, [])
+    .filter(isRecord)
+    .map((ev, eIdx) => {
+      const st = ev.status;
+      const status: 'scheduled' | 'done' | 'archived' =
+        st === 'done' || st === 'archived' ? st : 'scheduled';
+      const rec = ev.recurrence;
+      const recurrence: NonNullable<Campaign['calendarEvents']>[number]['recurrence'] =
+        rec === 'none' || rec === 'daily' || rec === 'weekly' || rec === 'monthly' || rec === 'yearly'
+          ? rec
+          : undefined;
+      return {
+        id: asString(ev.id, `cev_${eIdx}_${Date.now()}`),
+        day: Math.max(1, asNumber(ev.day, 1)),
+        monthIndex: Math.max(0, asNumber(ev.monthIndex, 0)),
+        year: asNumber(ev.year, asNumber(rawCalendar?.year, 1)),
+        hour: typeof ev.hour === 'number' && Number.isFinite(ev.hour) ? ev.hour : undefined,
+        minute: typeof ev.minute === 'number' && Number.isFinite(ev.minute) ? ev.minute : undefined,
+        recurrence,
+        checkCondition: typeof ev.checkCondition === 'string' ? ev.checkCondition : undefined,
+        heroParticipates: typeof ev.heroParticipates === 'boolean' ? ev.heroParticipates : undefined,
+        title: asString(ev.title, 'Событие мира'),
+        description: asString(ev.description, ''),
+        factionName: typeof ev.factionName === 'string' ? ev.factionName : undefined,
+        status,
+      };
+    });
+
+  const campaign: Campaign = {
+    id: asString(raw.id, `cmp_migrated_${idx}_${Date.now()}`),
+    worldId: asString(raw.worldId, INITIAL_STATE.worlds[0]?.id ?? 'ashmoor'),
+    title: asString(raw.title, 'Импортированная кампания'),
+    subtitle: asString(raw.subtitle, ''),
+    backdropUrl: asString(raw.backdropUrl, ''),
+    createdAt: asString(raw.createdAt, now),
+    updatedAt: asString(raw.updatedAt, now),
+    currentSession: Math.max(1, asNumber(raw.currentSession, 1)),
+    currentLocationId,
+    calendar: {
+      year: asNumber(rawCalendar?.year, 1),
+      monthIndex: Math.max(0, asNumber(rawCalendar?.monthIndex, 0)),
+      day: Math.max(1, asNumber(rawCalendar?.day, 1)),
+      hour: Math.min(Math.max(asNumber(rawCalendar?.hour, 12), 0), 23),
+      weather: asString(rawCalendar?.weather, 'Переменная облачность'),
+      seasonNote: asString(rawCalendar?.seasonNote, ''),
+    },
+    sceneAtmosphere: asString(raw.sceneAtmosphere, ''),
+    turnCount: computedTurnCount,
+    sessions: asArray(raw.sessions, [
+      {
+        number: 1,
+        title: 'Импортированная глава',
+        summary: 'Восстановлено из резервной копии.',
+        startedAt: asString(raw.createdAt, now),
+        turnFrom: 1,
+        turnTo: Math.max(1, computedTurnCount),
+      },
+    ]).filter(isRecord) as unknown as Campaign['sessions'],
+    characters: normalizedCharacters,
+    quests: asArray(raw.quests, []).filter(isRecord) as unknown as Campaign['quests'],
+    turns,
+    memories: asArray(raw.memories, []).filter(isRecord) as unknown as Campaign['memories'],
+    factions,
+    offscreenEvents: asArray(raw.offscreenEvents, []).filter(isRecord) as unknown as Campaign['offscreenEvents'],
+    locations,
+    lore: asArray(raw.lore, []).filter(isRecord) as unknown as Campaign['lore'],
+    saves: asArray(raw.saves, []).filter(isRecord) as unknown as Campaign['saves'],
+    gallery: asArray(raw.gallery, []).filter(isRecord) as unknown as Campaign['gallery'],
+    gmChat: asArray(raw.gmChat, []).filter(isRecord) as unknown as Campaign['gmChat'],
+    modules,
+    lastStitchSummary: typeof raw.lastStitchSummary === 'string' ? raw.lastStitchSummary : undefined,
+    calendarEvents,
+    gmControlMode:
+      raw.gmControlMode === 'auto' ||
+      raw.gmControlMode === 'confirm_critical' ||
+      raw.gmControlMode === 'suggest_only'
+        ? raw.gmControlMode
+        : 'confirm_critical',
+    gmAuditLog: asArray(raw.gmAuditLog, []).filter(isRecord) as unknown as Campaign['gmAuditLog'],
+    gmPendingBatches: asArray(raw.gmPendingBatches, []).filter(isRecord) as unknown as Campaign['gmPendingBatches'],
+    gmLastSnapshot: isRecord(raw.gmLastSnapshot)
+      ? (raw.gmLastSnapshot as unknown as Campaign['gmLastSnapshot'])
+      : undefined,
+    lastGmPacket: isRecord(raw.lastGmPacket)
+      ? (raw.lastGmPacket as unknown as Campaign['lastGmPacket'])
+      : undefined,
+    characterTemplates: Array.isArray(raw.characterTemplates)
+      ? (raw.characterTemplates.filter(isRecord) as unknown as Campaign['characterTemplates'])
+      : undefined,
+    abilityCatalog: Array.isArray(raw.abilityCatalog)
+      ? (raw.abilityCatalog.filter(isRecord) as unknown as Campaign['abilityCatalog'])
+      : undefined,
+    effectCatalog: Array.isArray(raw.effectCatalog)
+      ? (raw.effectCatalog.filter(isRecord) as unknown as Campaign['effectCatalog'])
+      : undefined,
+    romancePreferences: isRecord(raw.romancePreferences)
+      ? {
+          level:
+            raw.romancePreferences.level === 'off' ||
+            raw.romancePreferences.level === 'medium' ||
+            raw.romancePreferences.level === 'on'
+              ? raw.romancePreferences.level
+              : 'medium',
+          boundaries:
+            typeof raw.romancePreferences.boundaries === 'string'
+              ? raw.romancePreferences.boundaries
+              : undefined,
+          tropes: Array.isArray(raw.romancePreferences.tropes)
+            ? raw.romancePreferences.tropes.filter((t): t is string => typeof t === 'string')
+            : undefined,
+        }
+      : undefined,
+    pacts: Array.isArray(raw.pacts)
+      ? (raw.pacts.filter(isRecord) as unknown as Campaign['pacts'])
+      : [],
+    pactViolations: Array.isArray(raw.pactViolations)
+      ? (raw.pactViolations.filter(isRecord) as unknown as Campaign['pactViolations'])
+      : [],
+    playTimeMinutes: Math.max(0, asNumber(raw.playTimeMinutes, 0)),
+    deathCount: Math.max(0, asNumber(raw.deathCount, 0)),
+  };
+
+  return { campaign, migrated };
+}
+
+function migrateReadingSettings(raw: unknown): { reading: ReadingSettings; migrated: boolean } {
+  const defaults = INITIAL_STATE.readingSettings;
+  if (!isRecord(raw)) {
+    return { reading: { ...defaults }, migrated: true };
+  }
+  const themeRaw = raw.theme;
+  const theme: ReadingSettings['theme'] =
+    themeRaw === 'noir' || themeRaw === 'parchment' || themeRaw === 'nordic' || themeRaw === 'light'
+      ? themeRaw
+      : defaults.theme;
+  const fontRaw = raw.font;
+  const font: ReadingSettings['font'] =
+    fontRaw === 'serif' || fontRaw === 'lora' || fontRaw === 'sans'
+      ? fontRaw
+      : defaults.font;
+  const widthRaw = raw.columnWidth;
+  const columnWidth: ReadingSettings['columnWidth'] =
+    widthRaw === 'narrow' || widthRaw === 'medium' || widthRaw === 'wide'
+      ? widthRaw
+      : defaults.columnWidth;
+  const romanceRaw = raw.romanceLevel;
+  const romanceLevel: ReadingSettings['romanceLevel'] =
+    romanceRaw === 'off' || romanceRaw === 'medium' || romanceRaw === 'on'
+      ? romanceRaw
+      : defaults.romanceLevel;
+
+  const migrated = typeof raw.romanceLevel !== 'string' || typeof raw.columnWidth !== 'string';
+
+  return {
+    migrated,
+    reading: {
+      theme,
+      font,
+      fontSize: Math.min(Math.max(asNumber(raw.fontSize, defaults.fontSize), 14), 24),
+      columnWidth,
+      showBackdrops: asBoolean(raw.showBackdrops, defaults.showBackdrops),
+      showPortraits: asBoolean(raw.showPortraits, defaults.showPortraits),
+      highlightNames: asBoolean(raw.highlightNames, defaults.highlightNames),
+      suggestReplies: asBoolean(raw.suggestReplies, defaults.suggestReplies),
+      romanceLevel,
+    },
+  };
+}
+
+export function migrateState(raw: unknown): { state: AppState; migrated: boolean } | null {
+  if (!isRecord(raw)) return null;
+  // Reject completely unrelated JSON files
+  if (!Array.isArray(raw.campaigns) && !isRecord(raw.apiSettings) && !isRecord(raw.readingSettings)) {
+    return null;
+  }
+
+  let migrated = typeof raw.schemaVersion !== 'number' || raw.schemaVersion < SCHEMA_VERSION;
+
+  const rawApi = isRecord(raw.apiSettings) ? raw.apiSettings : null;
+  if (!rawApi) migrated = true;
+  const rawProfiles = rawApi && Array.isArray(rawApi.profiles) ? rawApi.profiles : [];
+  const profiles = rawProfiles
+    .map((p, idx) => migrateProfile(p, idx))
+    .filter((p): p is ApiProfile => p !== null);
+  const effectiveProfiles =
+    profiles.length > 0 ? profiles : INITIAL_STATE.apiSettings.profiles;
+
+  const activeProfileId =
+    rawApi && typeof rawApi.activeProfileId === 'string' && effectiveProfiles.some((p) => p.id === rawApi.activeProfileId)
+      ? rawApi.activeProfileId
+      : effectiveProfiles[0]?.id ?? '';
+
+  const gmProfileId =
+    rawApi && typeof rawApi.gmProfileId === 'string' && effectiveProfiles.some((p) => p.id === rawApi.gmProfileId)
+      ? rawApi.gmProfileId
+      : activeProfileId;
+
+  const { reading, migrated: readingMigrated } = migrateReadingSettings(raw.readingSettings);
+  if (readingMigrated) migrated = true;
+
+  const rawCampaigns = Array.isArray(raw.campaigns) ? raw.campaigns : [];
+  const campaigns: Campaign[] = [];
+  rawCampaigns.forEach((entry, idx) => {
+    const res = migrateCampaign(entry, idx);
+    if (res) {
+      if (res.migrated) migrated = true;
+      campaigns.push(res.campaign);
+    } else {
+      migrated = true;
+    }
+  });
+
+  const rawWorlds = Array.isArray(raw.worlds) ? raw.worlds : [];
+  const migratedWorlds: AppState['worlds'] = [];
+  rawWorlds.forEach((entry, idx) => {
+    const res = migrateWorldSchema(entry, idx);
+    if (res) {
+      if (res.migrated) migrated = true;
+      migratedWorlds.push(res.world);
+    } else {
+      migrated = true;
+    }
+  });
+  const worlds = migratedWorlds.length > 0 ? migratedWorlds : INITIAL_STATE.worlds;
+
+  const activeCampaignId =
+    typeof raw.activeCampaignId === 'string' && campaigns.some((c) => c.id === raw.activeCampaignId)
+      ? raw.activeCampaignId
+      : raw.activeCampaignId === null
+        ? null
+        : campaigns[0]?.id ?? null;
+
+  return {
+    migrated,
+    state: {
+      schemaVersion: SCHEMA_VERSION,
+      apiSettings: {
+        profiles: effectiveProfiles,
+        activeProfileId,
+        useProxy: asBoolean(rawApi?.useProxy, INITIAL_STATE.apiSettings.useProxy),
+        fallbackEnabled: asBoolean(rawApi?.fallbackEnabled, INITIAL_STATE.apiSettings.fallbackEnabled),
+        useCustomGmProfile: asBoolean(rawApi?.useCustomGmProfile, INITIAL_STATE.apiSettings.useCustomGmProfile),
+        gmProfileId,
+        allowMockFallback: asBoolean(rawApi?.allowMockFallback, INITIAL_STATE.apiSettings.allowMockFallback),
+      },
+      readingSettings: reading,
+      worlds,
+      campaigns,
+      activeCampaignId,
+    },
+  };
+}
+
+export function validateImportedState(raw: unknown): AppState | null {
+  return migrateState(raw)?.state ?? null;
+}
+
+export function loadAppState(): AppState {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return INITIAL_STATE;
+    }
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw || !raw.trim()) return INITIAL_STATE;
+    const parsed: unknown = JSON.parse(raw);
+    const result = migrateState(parsed);
+    if (!result) {
+      try {
+        window.localStorage.setItem(CORRUPT_BACKUP_KEY, raw);
+      } catch {
+        // Ignore backup write failures
+      }
+      return INITIAL_STATE;
+    }
+    return result.state;
+  } catch {
+    // Preserve unreadable raw string before app overwrites STORAGE_KEY
+    try {
+      const broken = window.localStorage.getItem(STORAGE_KEY);
+      if (broken) {
+        window.localStorage.setItem(CORRUPT_BACKUP_KEY, broken);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return INITIAL_STATE;
+  }
+}
+
+export function saveAppState(state: AppState): { ok: boolean; error?: string } {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { ok: false, error: 'Хранилище браузера (localStorage) недоступно.' };
+    }
+    const payload: AppState = { ...state, schemaVersion: SCHEMA_VERSION };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    return { ok: true };
+  } catch (err) {
+    if (isQuotaError(err)) {
+      return {
+        ok: false,
+        error:
+          'Память браузера переполнена (QuotaExceededError). Сделайте экспорт JSON и сожмите память или удалите лишние иллюстрации.',
+      };
+    }
+    return {
+      ok: false,
+      error: 'Не удалось сохранить состояние в localStorage (возможно, хранилище заблокировано настройками браузера).',
+    };
+  }
+}
+
+export function exportEmergencyBackup(): boolean {
+  try {
+    const raw =
+      (typeof window !== 'undefined' && window.localStorage?.getItem(STORAGE_KEY)) ||
+      (typeof window !== 'undefined' && window.localStorage?.getItem(CORRUPT_BACKUP_KEY)) ||
+      null;
+    const content = raw ?? JSON.stringify(INITIAL_STATE, null, 2);
+    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `banshee-emergency-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    return raw !== null;
+  } catch {
+    return false;
+  }
+}
+
+function downloadJsonPayload(payload: unknown, filename: string): void {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function exportStateAsJson(state: AppState, filename?: string): void {
+  const datePart = new Date().toISOString().slice(0, 10);
+  downloadJsonPayload(
+    { ...state, schemaVersion: SCHEMA_VERSION },
+    filename ?? `banshee-backup-${datePart}.json`,
+  );
+}
+
+export function exportCampaignAsJson(campaign: Campaign): void {
+  const datePart = new Date().toISOString().slice(0, 10);
+  const safeSlug = campaign.title
+    .toLowerCase()
+    .replace(/[^a-zа-яё0-9]+/gi, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 40) || 'campaign';
+  const normalizedExport: Campaign = {
+    ...campaign,
+    modules: {
+      ...campaign.modules,
+      adultContent: campaign.modules.adultContent ?? DEFAULT_MODULES.adultContent,
+      loveAtFirstSight: campaign.modules.loveAtFirstSight ?? DEFAULT_MODULES.loveAtFirstSight,
+      worldRevolvesAroundYou: campaign.modules.worldRevolvesAroundYou ?? false,
+    },
+    calendarEvents: campaign.calendarEvents ?? [],
+    locations: campaign.locations ?? [],
+    gmControlMode: campaign.gmControlMode ?? 'confirm_critical',
+    gmAuditLog: campaign.gmAuditLog ?? [],
+    gmPendingBatches: campaign.gmPendingBatches ?? [],
+    pacts: campaign.pacts ?? [],
+    pactViolations: campaign.pactViolations ?? [],
+  };
+  downloadJsonPayload(
+    {
+      schemaVersion: SCHEMA_VERSION,
+      kind: 'banshee_campaign_backup',
+      exportedAt: new Date().toISOString(),
+      campaign: normalizedExport,
+    },
+    `banshee-campaign-${safeSlug}-${datePart}.json`,
+  );
+}
+
+export function parseImportedJsonFile(text: string): {
+  state?: AppState;
+  migrated?: boolean;
+  error?: string;
+} {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const result = migrateState(parsed);
+    if (!result) {
+      return { error: 'Файл не соответствует схеме сохранения Баньши.' };
+    }
+    return { state: result.state, migrated: result.migrated };
+  } catch {
+    return { error: 'Ошибка чтения JSON: проверьте, что файл не повреждён.' };
+  }
+}
+
+export function parseImportedCampaignJson(text: string): {
+  campaign?: Campaign;
+  migrated?: boolean;
+  error?: string;
+} {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const target =
+      isRecord(parsed) && parsed.kind === 'banshee_campaign_backup' && isRecord(parsed.campaign)
+        ? parsed.campaign
+        : isRecord(parsed) && isRecord(parsed.campaign)
+          ? parsed.campaign
+          : parsed;
+    if (!isRecord(target) || (!Array.isArray(target.turns) && !Array.isArray(target.characters))) {
+      return { error: 'Файл не похож на резервную копию кампании.' };
+    }
+    const result = migrateCampaign(target, 0);
+    if (!result) {
+      return { error: 'Не удалось прочитать данные кампании.' };
+    }
+    return { campaign: result.campaign, migrated: result.migrated };
+  } catch {
+    return { error: 'Ошибка чтения JSON кампании: проверьте целостность файла.' };
+  }
+}
+
+export function clearAllLocalData(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
