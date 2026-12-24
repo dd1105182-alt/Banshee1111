@@ -19,6 +19,7 @@ import { WORLD_IMAGES } from '../data/worlds.ts';
 import { sendWithFallback } from './llm/client.ts';
 import { safeJsonParse } from './llm/safeJson.ts';
 import type { LlmMessage } from './llm/types.ts';
+import { DEFAULT_WORLD_REALISM_SETTINGS, sanitizeWorldRealism } from './worldSwitches.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -76,6 +77,7 @@ export const DEFAULT_WORLD_MODULES: CampaignModules = {
     slowTravel: true,
     scarceResources: false,
     dynamicFactions: true,
+    dynamicReputation: true,
   },
   customPromptNote: '',
   adultContent: { enabled: false, frequency: 0 },
@@ -89,6 +91,7 @@ export const DEFAULT_WORLD_MODULES: CampaignModules = {
     lastTriggeredTurn: -999,
   },
   worldRevolvesAroundYou: false,
+  realismSettings: { ...DEFAULT_WORLD_REALISM_SETTINGS },
 };
 
 export function createDefaultWorldTemplate(): WorldSchema {
@@ -191,6 +194,7 @@ export function createDefaultWorldTemplate(): WorldSchema {
       worldRuleToggles: { ...DEFAULT_WORLD_MODULES.worldRuleToggles },
       adultContent: { ...DEFAULT_WORLD_MODULES.adultContent! },
       loveAtFirstSight: { ...DEFAULT_WORLD_MODULES.loveAtFirstSight! },
+      realismSettings: { ...DEFAULT_WORLD_REALISM_SETTINGS },
     },
     agentRules: '',
     updatedAt: new Date().toISOString(),
@@ -411,7 +415,10 @@ export function migrateWorldSchema(raw: unknown, idx = 0): { world: WorldSchema;
     startingFactions,
     startingEffects,
     defaultModules: isRecord(raw.defaultModules)
-      ? (raw.defaultModules as Partial<CampaignModules>)
+      ? {
+          ...(raw.defaultModules as Partial<CampaignModules>),
+          realismSettings: sanitizeWorldRealism(raw.defaultModules.realismSettings),
+        }
       : undefined,
     agentRules: typeof raw.agentRules === 'string' ? raw.agentRules : undefined,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,

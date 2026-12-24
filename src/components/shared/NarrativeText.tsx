@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { CharacterProfile, WoundStage } from '../../types/index.ts';
+import { getCharacterAvatar } from '../../services/avatar.ts';
 import { SafePortrait } from './AvatarFallback.tsx';
 
 export const WOUND_LABELS: Record<WoundStage, string> = {
@@ -106,7 +107,7 @@ export function NarrativeText({
         >
           {showPortraits && (
             <SafePortrait
-              src={hoveredChar.portraitUrl}
+              src={getCharacterAvatar(hoveredChar)}
               alt={hoveredChar.name}
               name={hoveredChar.name}
               className="w-12 h-12"

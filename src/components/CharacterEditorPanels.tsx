@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { Lock, Plus, Trash2, X } from 'lucide-react';
 import type {
   AgentInstruction,
+  ApiSettings,
   CharacterImportance,
   CharacterProfile,
   CharacterRelation,
@@ -11,15 +12,22 @@ import type {
   InstructionTargetAgent,
   NpcGoal,
   NpcGoalStatus,
-  ResourceState,
+  PregnancyStatus,
   ScheduleSlot,
   StatusEffect,
+  WorldRealismSettings,
+  WorldSchema,
   WoundEntry,
   WoundIgnoreLevel,
   WoundIgnoreScope,
   WoundStage,
 } from '../types/index.ts';
 import { EQUIPMENT_SLOTS } from '../types/index.ts';
+import { getCharacterAvatar } from '../services/avatar.ts';
+import { getSocialReactionProfile } from '../services/worldSwitches.ts';
+import type { CustomParamContext } from '../services/worldParamReview.ts';
+import { AvatarUploader } from './shared/AvatarUploader.tsx';
+import { CustomResourceEditor } from './CustomResourceEditor.tsx';
 import {
   DAMAGE_TYPE_PRESETS,
   INSTRUCTION_AGENT_LABELS,
@@ -27,26 +35,25 @@ import {
   stripEquippedInstructions,
 } from '../services/combat.ts';
 import { WOUND_LABELS } from './shared/NarrativeText.tsx';
+import { RELATION_TAGS, getRelationTagDescription } from '../data/relationTags.ts';
+import {
+  DEFAULT_FETISH_LABELS,
+  MARITAL_STATUS_LABELS,
+  MARITAL_STATUS_OPTIONS,
+  createDefaultBodySensitivity,
+  describeLibidoLevel,
+  getMaritalStatusLabel,
+  sanitizeMaritalStatus,
+} from '../data/fetishCatalog.ts';
+
+const FEELING_FACET_RE =
+  /тепло|влечен|привязан|любит|влюб|искра|оберега|верен|зависим|созависим|манипуляц|качел|рабств|подчин|боит|ревн|не доверя|одержим/i;
+const UNHEALTHY_DYNAMIC_RE = /одержим|ревн|созависим|манипуляц|качел|зависим/i;
 
 const IMPORTANCE_OPTIONS: { id: CharacterImportance; label: string }[] = [
   { id: 'background', label: 'Фоновый' },
   { id: 'secondary', label: 'Второстепенный' },
   { id: 'key', label: 'Ключевой' },
-];
-
-const RELATION_FACETS = [
-  'Знаком',
-  'Уважает',
-  'Боится',
-  'Соперник',
-  'Холоден',
-  'В долгу',
-  'Любит',
-  'Доверяет',
-  'Подозревает',
-  'Ненавидит',
-  'Зависит',
-  'Союзник',
 ];
 
 const DAY_LABELS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -89,17 +96,28 @@ interface CharacterFullEditorProps {
   character: CharacterProfile;
   allCharacters: CharacterProfile[];
   onChange: (next: CharacterProfile) => void;
+  worldCruelty?: number;
+  allowPhysiqueStatBonus?: boolean;
+  realismSettings?: WorldRealismSettings;
+  antiMetagame?: boolean;
 }
 
 export function CharacterFullEditor({
   character,
   allCharacters,
   onChange,
+  worldCruelty = 25,
+  allowPhysiqueStatBonus = false,
+  realismSettings,
+  antiMetagame = true,
 }: CharacterFullEditorProps) {
   const [newTag, setNewTag] = useState('');
+  const [newZoneLabel, setNewZoneLabel] = useState('');
   const [relTargetId, setRelTargetId] = useState('');
   const [relFacets, setRelFacets] = useState<string[]>([]);
   const [relNote, setRelNote] = useState('');
+  const [relIsSecret, setRelIsSecret] = useState(false);
+  const [activeTagHint, setActiveTagHint] = useState<string | null>(null);
 
   const [slotDays, setSlotDays] = useState<number[]>([0, 1, 2, 3, 4]);
   const [slotFrom, setSlotFrom] = useState(8);
@@ -143,10 +161,13 @@ export function CharacterFullEditor({
       targetId,
       facets: relFacets.slice(0, 3),
       note: relNote.trim() || undefined,
+      isSecret: relIsSecret || undefined,
     };
     update({ relations: [...relations, entry] });
     setRelFacets([]);
     setRelNote('');
+    setRelIsSecret(false);
+    setActiveTagHint(null);
   };
 
   const toggleSlotDay = (dayIdx: number) => {
@@ -188,6 +209,18 @@ export function CharacterFullEditor({
 
   return (
     <div className="space-y-6">
+      {/* Avatar Upload */}
+      <div className="p-3.5 rounded-xl bg-elevated border border-hairline">
+        <AvatarUploader
+          compact
+          src={getCharacterAvatar(character)}
+          name={character.name}
+          sizeClass="w-16 h-16"
+          roundedClass="rounded-xl"
+          onChange={(dataUrl) => update({ avatarUrl: dataUrl, portraitUrl: dataUrl })}
+        />
+      </div>
+
       {/* Core Identity */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
         <label className="space-y-1 block">
@@ -375,6 +408,485 @@ export function CharacterFullEditor({
         </div>
       </div>
 
+      {/* Appearance Realism, Style, Intimacy & Pregnancy */}
+      {(() => {
+        const attr = character.attractiveness ?? 50;
+        const open = character.opennessStyle ?? 30;
+        const reaction = getSocialReactionProfile(attr, open, worldCruelty);
+        const pregnancy: PregnancyStatus = character.pregnancy ?? { isPregnant: false };
+        const patchPregnancy = (patch: Partial<PregnancyStatus>) =>
+          update({ pregnancy: { ...pregnancy, ...patch } });
+        return (
+          <div className="space-y-4 p-4 rounded-xl bg-elevated border border-hairline text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-primary">
+                Внешность, стиль и близость (18+ и реализм)
+              </p>
+              <span className="font-mono-data text-[11px] text-accent">
+                {reaction.bandLabel}: {reaction.socialBonusRange}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted">Привлекательность</span>
+                  <span className="font-mono-data text-primary">{attr}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={attr}
+                  onChange={(e) => update({ attractiveness: Number(e.target.value) })}
+                  className="w-full accent-[var(--accent)]"
+                  aria-label="Привлекательность персонажа"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted">Открытость / стиль</span>
+                  <span className="font-mono-data text-primary">{open}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={open}
+                  onChange={(e) => update({ opennessStyle: Number(e.target.value) })}
+                  className="w-full accent-[var(--accent)]"
+                  aria-label="Открытость стиля персонажа"
+                />
+              </div>
+            </div>
+
+            <p className="text-[11px] text-secondary leading-snug">
+              Эффект реакций NPC (с учётом жестокости мира {worldCruelty}%): {reaction.riskNote}
+            </p>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label className="space-y-1 block">
+                <span className="text-muted">Телосложение / физические черты</span>
+                <input
+                  type="text"
+                  value={character.physique ?? ''}
+                  onChange={(e) => update({ physique: e.target.value })}
+                  placeholder="Тренированное, жилистое, хрупкое, высокое…"
+                  className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline text-primary"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-muted">
+                  Модификатор от телосложения{' '}
+                  <span className="text-[10px]">
+                    ({allowPhysiqueStatBonus ? 'активен по правилам мира' : 'выключен в мире'})
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  value={character.physiqueBonus ?? ''}
+                  onChange={(e) => update({ physiqueBonus: e.target.value })}
+                  placeholder="Например: +1 Сила или +5% к запугиванию"
+                  className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline text-primary"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-muted">Личные предпочтения в близости</span>
+                <textarea
+                  rows={2}
+                  value={character.intimacyPreferences ?? ''}
+                  onChange={(e) => update({ intimacyPreferences: e.target.value })}
+                  placeholder="Что нравится, темп, эмоциональная близость…"
+                  className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline text-primary"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-muted">Личные границы / табу</span>
+                <textarea
+                  rows={2}
+                  value={character.intimacyBoundaries ?? ''}
+                  onChange={(e) => update({ intimacyBoundaries: e.target.value })}
+                  placeholder="Что не нравится, вызывает отказ или дискомфорт…"
+                  className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline text-primary"
+                />
+              </label>
+            </div>
+
+            <div className="pt-2 border-t border-hairline space-y-2.5">
+              <label className="inline-flex items-center gap-2 text-primary font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pregnancy.isPregnant}
+                  onChange={(e) => patchPregnancy({ isPregnant: e.target.checked })}
+                  className="accent-[var(--accent)]"
+                />
+                Статус беременности
+              </label>
+              {pregnancy.isPregnant && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <label className="space-y-1 block">
+                    <span className="text-muted">Партнёр</span>
+                    <input
+                      type="text"
+                      value={pregnancy.partnerName ?? ''}
+                      onChange={(e) => patchPregnancy({ partnerName: e.target.value })}
+                      placeholder="Имя"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+                    />
+                  </label>
+                  <label className="space-y-1 block">
+                    <span className="text-muted">День начала</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={pregnancy.conceptionDay ?? ''}
+                      onChange={(e) =>
+                        patchPregnancy({
+                          conceptionDay: e.target.value ? Number(e.target.value) : undefined,
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary font-mono-data"
+                    />
+                  </label>
+                  <label className="space-y-1 block">
+                    <span className="text-muted">Ожидаемый день</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={pregnancy.dueDay ?? ''}
+                      onChange={(e) =>
+                        patchPregnancy({
+                          dueDay: e.target.value ? Number(e.target.value) : undefined,
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary font-mono-data"
+                    />
+                  </label>
+                  <label className="space-y-1 block sm:col-span-2 lg:col-span-1">
+                    <span className="text-muted">Заметка</span>
+                    <input
+                      type="text"
+                      value={pregnancy.note ?? ''}
+                      onChange={(e) => patchPregnancy({ note: e.target.value })}
+                      placeholder="Срок, состояние…"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Marital Status, Libido & Fetishes */}
+            <div className="pt-2 border-t border-hairline space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="space-y-1 block">
+                  <span className="text-muted">Семейное положение</span>
+                  <select
+                    value={character.maritalStatus ?? 'single'}
+                    onChange={(e) =>
+                      update({ maritalStatus: sanitizeMaritalStatus(e.target.value) ?? 'single' })
+                    }
+                    className="w-full px-2.5 py-2 rounded-lg bg-surface border border-hairline text-primary"
+                    aria-label="Семейное положение"
+                  >
+                    {MARITAL_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {MARITAL_STATUS_LABELS[opt]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {realismSettings?.libidoEnabled && !character.isPlayer && (() => {
+                  const libidoVal = Math.min(100, Math.max(0, Math.round(character.libidoLevel ?? 30)));
+                  const libidoInfo = describeLibidoLevel(libidoVal);
+                  const isMarried =
+                    character.maritalStatus === 'married' ||
+                    (character.family ?? []).some((f) => f.relationType === 'spouse');
+                  const isInRel =
+                    !isMarried &&
+                    (character.maritalStatus === 'in_relationship' ||
+                      character.maritalStatus === 'engaged');
+                  const speedHint = isMarried
+                    ? 'Ускоренный рост: брак (×2.0)'
+                    : isInRel
+                      ? 'Ускоренный рост: в отношениях (×1.5)'
+                      : 'Базовый темп роста (×1.0)';
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted">Потребность в сексе (NPC)</span>
+                        <span className="font-mono-data text-primary">
+                          {libidoVal}% · {libidoInfo.label}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={libidoVal}
+                        onChange={(e) => update({ libidoLevel: Number(e.target.value) })}
+                        className="w-full accent-[var(--accent)]"
+                        aria-label="Потребность в сексе (NPC)"
+                      />
+                      <p className="text-[11px] text-secondary leading-snug">
+                        {libidoInfo.effectHint} · {speedHint}. Замедляется при травмах, усталости и в бою.
+                      </p>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {realismSettings?.fetishesEnabled && (() => {
+                const catalog = Array.from(
+                  new Set([
+                    ...(realismSettings.fetishCatalog.length > 0
+                      ? realismSettings.fetishCatalog
+                      : DEFAULT_FETISH_LABELS),
+                    ...(character.fetishes ?? []),
+                  ]),
+                );
+                const selectedFetishes = character.fetishes ?? [];
+                const toggleFetish = (label: string) => {
+                  const next = selectedFetishes.includes(label)
+                    ? selectedFetishes.filter((f) => f !== label)
+                    : [...selectedFetishes, label];
+                  update({ fetishes: next });
+                };
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-muted">Фетиши / вкусы (18+, без принуждения)</span>
+                      <span className="text-[11px] font-mono-data text-secondary">
+                        выбрано: {selectedFetishes.length}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {catalog.map((label) => {
+                        const active = selectedFetishes.includes(label);
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => toggleFetish(label)}
+                            className={`px-2 py-1 text-[11px] rounded-md border transition-colors ${
+                              active
+                                ? 'bg-accent border-transparent font-medium'
+                                : 'bg-surface border-hairline text-secondary hover:text-primary'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Feelings summary (respecting isSecret & antiMetagame) */}
+            {(() => {
+              const outgoingFeelings = relations
+                .filter((r) => r.facets.some((f) => FEELING_FACET_RE.test(f)))
+                .map((r) => ({
+                  id: `out_${r.id}`,
+                  direction: 'out' as const,
+                  otherName: allCharacters.find((c) => c.id === r.targetId)?.name ?? 'Неизвестный',
+                  facets: r.facets,
+                  note: r.note,
+                  isSecret: Boolean(r.isSecret),
+                }));
+              const incomingFeelings = others.flatMap((other) =>
+                (other.relations ?? [])
+                  .filter(
+                    (r) =>
+                      r.targetId === character.id &&
+                      r.facets.some((f) => FEELING_FACET_RE.test(f)) &&
+                      !(r.isSecret && antiMetagame && character.isPlayer),
+                  )
+                  .map((r) => ({
+                    id: `in_${other.id}_${r.id}`,
+                    direction: 'in' as const,
+                    otherName: other.name,
+                    facets: r.facets,
+                    note: r.note,
+                    isSecret: Boolean(r.isSecret),
+                  })),
+              );
+              const allFeelings = [...outgoingFeelings, ...incomingFeelings];
+              return (
+                <div className="pt-2 border-t border-hairline space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-semibold text-primary">Чувства</p>
+                    <span className="text-[11px] text-secondary">
+                      Статус: <strong className="text-primary">{getMaritalStatusLabel(character.maritalStatus)}</strong>
+                    </span>
+                  </div>
+                  {allFeelings.length === 0 ? (
+                    <p className="text-[11px] text-muted">
+                      Явные чувства, влюблённость или привязанность пока не зафиксированы. Добавьте связь ниже.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {allFeelings.map((item) => {
+                        const isUnhealthy =
+                          item.facets.some((f) => UNHEALTHY_DYNAMIC_RE.test(f)) ||
+                          (item.note ? UNHEALTHY_DYNAMIC_RE.test(item.note) : false);
+                        return (
+                          <div
+                            key={item.id}
+                            className="p-2.5 rounded-lg bg-surface border border-hairline flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="text-primary font-medium">
+                                  {item.direction === 'out'
+                                    ? `${character.name} → ${item.otherName}`
+                                    : `${item.otherName} → ${character.name}`}
+                                </p>
+                                {isUnhealthy && (
+                                  <span className="px-1.5 py-0.5 rounded border border-[var(--warn)] text-[10px] text-warn">
+                                    нездоровая динамика
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-accent">{item.facets.join(', ')}</p>
+                              {item.note && (
+                                <p className="text-[11px] text-secondary">{item.note}</p>
+                              )}
+                            </div>
+                            {item.isSecret && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-hairline text-[10px] text-muted shrink-0">
+                                <Lock className="w-2.5 h-2.5" />
+                                Тайно
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Body Sensitivity Zones */}
+            {(() => {
+              const zones = character.bodySensitivity ?? [];
+              const handleAddZone = () => {
+                const label = newZoneLabel.trim();
+                if (!label) return;
+                if (zones.some((z) => z.label.toLowerCase() === label.toLowerCase())) return;
+                const next = [
+                  ...zones,
+                  {
+                    id: makeId('bs'),
+                    label,
+                    value: 50,
+                    isCustom: true,
+                  },
+                ];
+                update({ bodySensitivity: next });
+                setNewZoneLabel('');
+              };
+              return (
+                <div className="pt-2 border-t border-hairline space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-semibold text-primary">
+                      Чувствительность частей тела ({zones.length})
+                    </p>
+                    {zones.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => update({ bodySensitivity: createDefaultBodySensitivity() })}
+                        className="px-2.5 py-1 rounded-md bg-surface border border-hairline hover:bg-theme-hover text-[11px] text-primary"
+                      >
+                        Заполнить базовые зоны
+                      </button>
+                    )}
+                  </div>
+                  {zones.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {zones.map((zone) => (
+                        <div
+                          key={zone.id}
+                          className="p-2.5 rounded-lg bg-surface border border-hairline space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-primary truncate">
+                              {zone.label}
+                              {zone.isCustom ? ' · своя' : ''}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono-data text-accent">{zone.value}%</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  update({
+                                    bodySensitivity: zones.filter((z) => z.id !== zone.id),
+                                  })
+                                }
+                                className="text-muted hover:text-danger"
+                                aria-label={`Удалить зону ${zone.label}`}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={zone.value}
+                            onChange={(e) =>
+                              update({
+                                bodySensitivity: zones.map((z) =>
+                                  z.id === zone.id ? { ...z, value: Number(e.target.value) } : z,
+                                ),
+                              })
+                            }
+                            className="w-full accent-[var(--accent)]"
+                            aria-label={`Чувствительность: ${zone.label}`}
+                          />
+                          {zone.note && (
+                            <p className="text-[10px] text-secondary">{zone.note}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newZoneLabel}
+                      onChange={(e) => setNewZoneLabel(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddZone();
+                        }
+                      }}
+                      placeholder="Своя зона (уши, запястья, шрам…)"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddZone}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-hairline bg-surface hover:bg-theme-hover text-primary shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Добавить зону
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        );
+      })()}
+
       {/* Relations */}
       <div className="space-y-3 pt-3 border-t border-hairline">
         <p className="text-xs font-semibold text-primary">Как он относится к другим</p>
@@ -388,20 +900,53 @@ export function CharacterFullEditor({
                   className="p-3 rounded-lg bg-elevated border border-hairline flex items-start justify-between gap-2 text-xs"
                 >
                   <div className="space-y-1 min-w-0">
-                    <p className="font-medium text-primary">
-                      {target?.name ?? 'Неизвестный персонаж'}
-                    </p>
-                    <p className="text-accent">{rel.facets.join(' · ')}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-medium text-primary">
+                        {target?.name ?? 'Неизвестный персонаж'}
+                      </p>
+                      {rel.isSecret && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-hairline text-[10px] text-muted">
+                          <Lock className="w-2.5 h-2.5" />
+                          Тайно
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-accent">
+                      {rel.facets.map((f) => (
+                        <span key={f} title={getRelationTagDescription(f)}>
+                          {f}
+                        </span>
+                      ))}
+                    </div>
                     {rel.note && <p className="text-secondary">{rel.note}</p>}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => update({ relations: relations.filter((r) => r.id !== rel.id) })}
-                    className="text-muted hover:text-danger shrink-0"
-                    aria-label="Удалить связь"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        update({
+                          relations: relations.map((r) =>
+                            r.id === rel.id ? { ...r, isSecret: !r.isSecret } : r,
+                          ),
+                        })
+                      }
+                      className={`p-1 rounded ${
+                        rel.isSecret ? 'text-accent' : 'text-muted hover:text-primary'
+                      }`}
+                      title={rel.isSecret ? 'Сделать явной связью' : 'Сделать тайной связью'}
+                      aria-label="Переключить тайность связи"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => update({ relations: relations.filter((r) => r.id !== rel.id) })}
+                      className="text-muted hover:text-danger shrink-0 p-1"
+                      aria-label="Удалить связь"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -409,6 +954,7 @@ export function CharacterFullEditor({
         )}
         {others.length > 0 && (
           <div className="p-3.5 rounded-lg bg-elevated/60 border border-hairline space-y-2.5 text-xs">
+            <p className="text-xs font-medium text-primary">Новая связь</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <select
                 value={relTargetId || others[0]?.id || ''}
@@ -425,41 +971,66 @@ export function CharacterFullEditor({
                 type="text"
                 value={relNote}
                 onChange={(e) => setRelNote(e.target.value)}
-                placeholder="Заметка к связи…"
+                placeholder="Причина или заметка к связи…"
                 className="px-2.5 py-1.5 rounded-md bg-surface border border-hairline text-primary"
               />
             </div>
-            <div className="space-y-1">
-              <p className="text-[11px] text-muted">Выберите до 3 граней отношений ({relFacets.length}/3):</p>
+            <div className="space-y-1.5">
+              <p className="text-[11px] text-muted">
+                Выберите до 3 граней отношений ({relFacets.length}/3):
+              </p>
               <div className="flex flex-wrap gap-1.5">
-                {RELATION_FACETS.map((facet) => {
-                  const activeFacet = relFacets.includes(facet);
+                {RELATION_TAGS.map((tag) => {
+                  const activeFacet = relFacets.includes(tag.label);
                   return (
                     <button
-                      key={facet}
+                      key={tag.id}
                       type="button"
-                      onClick={() => toggleFacet(facet)}
+                      title={tag.description}
+                      onMouseEnter={() => setActiveTagHint(tag.label)}
+                      onFocus={() => setActiveTagHint(tag.label)}
+                      onClick={() => {
+                        toggleFacet(tag.label);
+                        setActiveTagHint(tag.label);
+                      }}
                       className={`px-2 py-1 text-[11px] rounded-md border transition-colors ${
                         activeFacet
                           ? 'bg-accent border-transparent font-medium'
                           : 'bg-surface border-hairline text-secondary hover:text-primary'
                       }`}
                     >
-                      {facet}
+                      {tag.label}
                     </button>
                   );
                 })}
               </div>
+              {activeTagHint && (
+                <p className="text-[11px] text-secondary leading-snug p-2 rounded-md bg-surface border border-hairline">
+                  <span className="font-medium text-primary">{activeTagHint}:</span>{' '}
+                  {getRelationTagDescription(activeTagHint)}
+                </p>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={handleAddRelation}
-              disabled={relFacets.length === 0}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-accent text-xs font-medium disabled:opacity-45"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Добавить связь
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-secondary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={relIsSecret}
+                  onChange={(e) => setRelIsSecret(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                Тайно (скрыто от остальных без улик)
+              </label>
+              <button
+                type="button"
+                onClick={handleAddRelation}
+                disabled={relFacets.length === 0}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-accent text-xs font-medium disabled:opacity-45"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Добавить связь
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -676,10 +1247,19 @@ export function CharacterFullEditor({
 
 interface CharacterFormTabProps {
   character: CharacterProfile;
+  world?: WorldSchema;
+  apiSettings?: ApiSettings;
+  reviewContext?: CustomParamContext;
   onChange: (next: CharacterProfile) => void;
 }
 
-export function CharacterFormTab({ character, onChange }: CharacterFormTabProps) {
+export function CharacterFormTab({
+  character,
+  world,
+  apiSettings,
+  reviewContext,
+  onChange,
+}: CharacterFormTabProps) {
   const [woundLabel, setWoundLabel] = useState('');
   const [woundSeverity, setWoundSeverity] = useState<Exclude<WoundStage, 'healthy'>>('scratch');
 
@@ -693,10 +1273,6 @@ export function CharacterFormTab({ character, onChange }: CharacterFormTabProps)
   const [effInstLifecycle, setEffInstLifecycle] = useState<InstructionLifecycle>('effect');
   const [effInstText, setEffInstText] = useState('');
   const [effInstUses, setEffInstUses] = useState('');
-
-  const [resName, setResName] = useState('');
-  const [resMax, setResMax] = useState(100);
-  const [resUnit, setResUnit] = useState('');
 
   const wounds = character.wounds ?? [];
 
@@ -752,23 +1328,6 @@ export function CharacterFormTab({ character, onChange }: CharacterFormTabProps)
     setEffIgnoreLevel('none');
     setEffInstText('');
     setEffInstUses('');
-  };
-
-  const handleAddResource = () => {
-    if (!resName.trim()) return;
-    const key = `res_${Date.now().toString(36)}`;
-    const maxVal = Math.max(1, Math.round(resMax) || 100);
-    const nextRes: ResourceState = {
-      key,
-      name: resName.trim(),
-      value: maxVal,
-      min: 0,
-      max: maxVal,
-      unit: resUnit.trim(),
-    };
-    onChange({ ...character, resources: [...character.resources, nextRes] });
-    setResName('');
-    setResUnit('');
   };
 
   return (
@@ -1013,96 +1572,15 @@ export function CharacterFormTab({ character, onChange }: CharacterFormTabProps)
       </div>
 
       {/* Resources */}
-      <div className="space-y-3 pt-3 border-t border-hairline">
-        <h3 className="text-sm font-semibold text-primary">Ресурсы</h3>
-        <div className="space-y-2">
-          {character.resources.map((res) => (
-            <div
-              key={res.key}
-              className="p-2.5 rounded-lg bg-elevated border border-hairline flex flex-wrap items-center justify-between gap-2"
-            >
-              <span className="font-medium text-primary">{res.name}</span>
-              <div className="flex items-center gap-2 font-mono-data">
-                <input
-                  type="number"
-                  value={res.value}
-                  onChange={(e) =>
-                    onChange({
-                      ...character,
-                      resources: character.resources.map((r) =>
-                        r.key === res.key
-                          ? { ...r, value: Math.min(Math.max(Number(e.target.value) || 0, r.min), r.max) }
-                          : r,
-                      ),
-                    })
-                  }
-                  className="w-16 px-2 py-1 rounded-md bg-surface border border-hairline text-primary text-center"
-                />
-                <span className="text-muted">/</span>
-                <input
-                  type="number"
-                  value={res.max}
-                  onChange={(e) =>
-                    onChange({
-                      ...character,
-                      resources: character.resources.map((r) =>
-                        r.key === res.key
-                          ? { ...r, max: Math.max(1, Number(e.target.value) || 1) }
-                          : r,
-                      ),
-                    })
-                  }
-                  className="w-16 px-2 py-1 rounded-md bg-surface border border-hairline text-primary text-center"
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChange({
-                      ...character,
-                      resources: character.resources.filter((r) => r.key !== res.key),
-                    })
-                  }
-                  className="text-muted hover:text-danger"
-                  aria-label="Удалить ресурс"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-          <input
-            type="text"
-            value={resName}
-            onChange={(e) => setResName(e.target.value)}
-            placeholder="Новый ресурс (выносливость, серебро…)"
-            className="sm:col-span-6 px-3 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
-          />
-          <input
-            type="number"
-            min={1}
-            value={resMax}
-            onChange={(e) => setResMax(Number(e.target.value) || 100)}
-            placeholder="Макс."
-            className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-elevated border border-hairline text-primary font-mono-data"
-          />
-          <input
-            type="text"
-            value={resUnit}
-            onChange={(e) => setResUnit(e.target.value)}
-            placeholder="Ед."
-            className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
-          />
-          <button
-            type="button"
-            onClick={handleAddResource}
-            disabled={!resName.trim()}
-            className="sm:col-span-2 px-3 py-1.5 rounded-lg bg-accent font-medium disabled:opacity-45"
-          >
-            Добавить
-          </button>
-        </div>
+      <div className="pt-3 border-t border-hairline">
+        <CustomResourceEditor
+          resources={character.resources}
+          world={world}
+          apiSettings={apiSettings}
+          reviewContext={reviewContext}
+          heading="Ресурсы"
+          onChange={(nextResources) => onChange({ ...character, resources: nextResources })}
+        />
       </div>
     </div>
   );

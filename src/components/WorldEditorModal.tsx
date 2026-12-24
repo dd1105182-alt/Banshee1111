@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Download,
   Loader2,
   Plus,
@@ -32,6 +34,18 @@ import {
   exportWorldAsJson,
   parseWorldFromTextWithGm,
 } from '../services/worlds.ts';
+import { HelpTip } from './StartRulesPanel.tsx';
+import { WorldRealismPanel } from './WorldRealismPanel.tsx';
+
+const WORLD_RULE_SHORT_DESC: Record<keyof CampaignModules['worldRuleToggles'], string> = {
+  antiMetagame: 'Убирает всезнание NPC/фракций и не раскрывает имена незнакомцев раньше времени.',
+  gachaSystem: 'Подключает крутки, редкие события и системные окна/вставки.',
+  hardcoreWounds: 'Усиливает штрафы и эскалацию травм.',
+  slowTravel: 'Добавляет вес путешествиям, погоде и привалам.',
+  scarceResources: 'Ужесточает расход припасов, валюты и экипировки.',
+  dynamicFactions: 'Фракции меняют влияние и планы даже без участия героя.',
+  dynamicReputation: 'Включает ленту слухов и молвы с распространением по локациям и свидетелям.',
+};
 
 interface WorldEditorModalProps {
   initialWorld: WorldSchema;
@@ -63,6 +77,7 @@ export function WorldEditorModal({
   onNotice,
 }: WorldEditorModalProps) {
   const [tab, setTab] = useState<EditorTab>('base');
+  const [showDetailedHints, setShowDetailedHints] = useState(false);
   const [world, setWorld] = useState<WorldSchema>(() => ({
     ...initialWorld,
     startingLocations: initialWorld.startingLocations?.length
@@ -857,38 +872,93 @@ export function WorldEditorModal({
           {tab === 'modules' && (
             <div className="space-y-4 text-xs">
               <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3">
-                <p className="text-sm font-medium text-primary">Базовые модули и переключатели мира</p>
-                <div className="flex flex-wrap gap-4">
-                  <label className="inline-flex items-center gap-2 text-primary">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-primary">Базовые модули и переключатели мира</p>
+                  <button
+                    type="button"
+                    onClick={() => setShowDetailedHints((v) => !v)}
+                    aria-expanded={showDetailedHints}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-elevated text-[11px] text-secondary hover:text-primary transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {showDetailedHints ? 'Свернуть подсказки' : 'Подробнее'}
+                    {showDetailedHints ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="flex items-start gap-2 text-primary cursor-pointer">
                     <input
                       type="checkbox"
                       checked={dm.relayEnabled}
                       onChange={(e) => updateModules({ relayEnabled: e.target.checked })}
+                      className="mt-0.5 shrink-0"
                     />
-                    Эстафета
+                    <span className="min-w-0 space-y-0.5">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        Эстафета
+                        <HelpTip
+                          label="Эстафета"
+                          text="После смерти героя игра продолжается за другого персонажа этого же мира (наследника, соперника и т.д.)."
+                        />
+                      </span>
+                      <span className="block text-[11px] text-muted leading-snug line-clamp-2">
+                        После смерти героя игра продолжается за другого персонажа мира.
+                      </span>
+                    </span>
                   </label>
-                  <label className="inline-flex items-center gap-2 text-primary">
+
+                  <label className="flex items-start gap-2 text-primary cursor-pointer">
                     <input
                       type="checkbox"
                       checked={dm.mercyEnabled}
                       onChange={(e) => updateModules({ mercyEnabled: e.target.checked })}
+                      className="mt-0.5 shrink-0"
                     />
-                    Пощада ({dm.mercyChance}%)
+                    <span className="min-w-0 space-y-0.5">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        Пощада ({dm.mercyChance}%)
+                        <HelpTip
+                          label="Пощада"
+                          text="Враги решают, добивать ли павшего героя; с каждой пощадой шанс спасения становится ниже."
+                        />
+                      </span>
+                      <span className="block text-[11px] text-muted leading-snug line-clamp-2">
+                        Враги решают, добивать ли павшего героя; с каждой пощадой шанс ниже.
+                      </span>
+                    </span>
                   </label>
-                  <select
-                    value={dm.compressionLevel}
-                    onChange={(e) => updateModules({ compressionLevel: e.target.value as CompressionLevel })}
-                    className="px-2.5 py-1 rounded bg-elevated border border-hairline text-primary"
-                  >
-                    <option value="none">Сжатие: нет</option>
-                    <option value="gentle">Сжатие: мягкое</option>
-                    <option value="dense">Сжатие: плотное</option>
-                    <option value="hard">Сжатие: жёсткое</option>
-                  </select>
+
+                  <div className="space-y-1 min-w-0">
+                    <div className="inline-flex items-center gap-1 font-medium text-primary">
+                      <span>Сжатие</span>
+                      <HelpTip
+                        label="Сжатие"
+                        text="Степень сжатия старых ходов и карточек памяти для экономии контекста модели."
+                      />
+                    </div>
+                    <select
+                      value={dm.compressionLevel}
+                      onChange={(e) => updateModules({ compressionLevel: e.target.value as CompressionLevel })}
+                      className="w-full px-2.5 py-1 rounded bg-elevated border border-hairline text-primary"
+                    >
+                      <option value="none">Сжатие: нет</option>
+                      <option value="gentle">Сжатие: мягкое</option>
+                      <option value="dense">Сжатие: плотное</option>
+                      <option value="hard">Сжатие: жёсткое</option>
+                    </select>
+                    <p className="text-[11px] text-muted leading-snug line-clamp-2">
+                      Степень сжатия старых ходов и памяти для экономии контекста.
+                    </p>
+                  </div>
                 </div>
+
                 {dm.mercyEnabled && (
-                  <label className="block space-y-1">
-                    <span className="text-muted">Шанс пощады: {dm.mercyChance}%</span>
+                  <label className="block space-y-1 pt-1">
+                    <span className="text-muted">Базовый шанс пощады: {dm.mercyChance}%</span>
                     <input
                       type="range"
                       min={5}
@@ -899,24 +969,52 @@ export function WorldEditorModal({
                     />
                   </label>
                 )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-hairline">
-                  {WORLD_RULE_MODULES.map((mod) => (
-                    <label key={mod.id} className="inline-flex items-center gap-2 text-secondary">
-                      <input
-                        type="checkbox"
-                        checked={dm.worldRuleToggles[mod.id]}
-                        onChange={(e) =>
-                          updateModules({
-                            worldRuleToggles: {
-                              ...dm.worldRuleToggles,
-                              [mod.id]: e.target.checked,
-                            },
-                          })
-                        }
-                      />
-                      <span>{mod.label}</span>
-                    </label>
-                  ))}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2.5 border-t border-hairline">
+                  {WORLD_RULE_MODULES.map((mod) => {
+                    const shortText = WORLD_RULE_SHORT_DESC[mod.id] ?? mod.description;
+                    return (
+                      <label
+                        key={mod.id}
+                        className="flex items-start gap-2 text-primary cursor-pointer p-2 rounded-lg bg-elevated/60 border border-hairline/70"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={dm.worldRuleToggles[mod.id]}
+                          onChange={(e) =>
+                            updateModules({
+                              worldRuleToggles: {
+                                ...dm.worldRuleToggles,
+                                [mod.id]: e.target.checked,
+                              },
+                            })
+                          }
+                          className="mt-0.5 shrink-0"
+                        />
+                        <span className="min-w-0 space-y-0.5">
+                          <span className="inline-flex items-center gap-1 font-medium text-primary leading-snug">
+                            <span>{mod.label}</span>
+                            <HelpTip
+                              label={mod.label}
+                              text={`${mod.description} (${mod.modifiers})`}
+                            />
+                          </span>
+                          <span
+                            className={`block text-[11px] text-muted leading-snug ${
+                              showDetailedHints ? '' : 'line-clamp-2'
+                            }`}
+                          >
+                            {showDetailedHints ? mod.description : shortText}
+                          </span>
+                          {showDetailedHints && (
+                            <span className="block text-[10px] font-mono-data text-accent pt-0.5 leading-snug">
+                              {mod.modifiers}
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -924,7 +1022,7 @@ export function WorldEditorModal({
               <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3">
                 <p className="text-sm font-medium text-primary">Специальные переключатели</p>
                 <div className="space-y-2">
-                  <label className="inline-flex items-center gap-2 text-primary font-medium">
+                  <label className="flex items-start gap-2 text-primary font-medium cursor-pointer">
                     <input
                       type="checkbox"
                       checked={dm.adultContent?.enabled ?? false}
@@ -936,8 +1034,24 @@ export function WorldEditorModal({
                           },
                         })
                       }
+                      className="mt-0.5 shrink-0"
                     />
-                    18+ контент в мире
+                    <span className="min-w-0 space-y-0.5 font-normal">
+                      <span className="inline-flex items-center gap-1 font-medium text-primary">
+                        18+ контент в мире
+                        <HelpTip
+                          label="18+ контент в мире"
+                          text="Разрешает откровенные и жёсткие сцены и задаёт частоту их появления в событиях и описаниях."
+                        />
+                      </span>
+                      <span
+                        className={`block text-[11px] text-muted leading-snug ${
+                          showDetailedHints ? '' : 'line-clamp-2'
+                        }`}
+                      >
+                        Разрешает откровенные/жёсткие сцены и задаёт частоту их появления в событиях и описаниях.
+                      </span>
+                    </span>
                   </label>
                   {(dm.adultContent?.enabled ?? false) && (
                     <div className="pl-5 space-y-2">
@@ -983,7 +1097,7 @@ export function WorldEditorModal({
                 </div>
 
                 <div className="pt-2 border-t border-hairline space-y-2">
-                  <label className="inline-flex items-center gap-2 text-primary font-medium">
+                  <label className="flex items-start gap-2 text-primary font-medium cursor-pointer">
                     <input
                       type="checkbox"
                       checked={dm.loveAtFirstSight?.enabled ?? false}
@@ -995,8 +1109,24 @@ export function WorldEditorModal({
                           },
                         })
                       }
+                      className="mt-0.5 shrink-0"
                     />
-                    Любовь с первого взгляда ({dm.loveAtFirstSight?.chance ?? 20}%)
+                    <span className="min-w-0 space-y-0.5 font-normal">
+                      <span className="inline-flex items-center gap-1 font-medium text-primary">
+                        Любовь с первого взгляда ({dm.loveAtFirstSight?.chance ?? 20}%)
+                        <HelpTip
+                          label="Любовь с первого взгляда"
+                          text="При появлении нового NPC противоположного пола с указанным шансом добавляет связь влюблённости к герою."
+                        />
+                      </span>
+                      <span
+                        className={`block text-[11px] text-muted leading-snug ${
+                          showDetailedHints ? '' : 'line-clamp-2'
+                        }`}
+                      >
+                        При появлении нового NPC противоположного пола с указанным шансом добавляет связь влюблённости к герою.
+                      </span>
+                    </span>
                   </label>
                   {(dm.loveAtFirstSight?.enabled ?? false) && (
                     <div className="pl-5 grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1055,15 +1185,37 @@ export function WorldEditorModal({
                   )}
                 </div>
 
-                <label className="pt-2 border-t border-hairline inline-flex items-center gap-2 text-primary font-medium">
+                <label className="pt-2 border-t border-hairline flex items-start gap-2 text-primary font-medium cursor-pointer">
                   <input
                     type="checkbox"
                     checked={dm.worldRevolvesAroundYou ?? false}
                     onChange={(e) => updateModules({ worldRevolvesAroundYou: e.target.checked })}
+                    className="mt-0.5 shrink-0"
                   />
-                  Мир крутится вокруг тебя
+                  <span className="min-w-0 space-y-0.5 font-normal">
+                    <span className="inline-flex items-center gap-1 font-medium text-primary">
+                      Мир крутится вокруг тебя
+                      <HelpTip
+                        label="Мир крутится вокруг тебя"
+                        text="Смещает фокус сцен, слухов и реакций фракций на героя; при выключении мир развивается автономно."
+                      />
+                    </span>
+                    <span
+                      className={`block text-[11px] text-muted leading-snug ${
+                        showDetailedHints ? '' : 'line-clamp-2'
+                      }`}
+                    >
+                      Смещает фокус сцен, слухов и реакций фракций на героя; при выключении мир развивается автономно.
+                    </span>
+                  </span>
                 </label>
               </div>
+
+              <WorldRealismPanel
+                value={dm.realismSettings}
+                showDetailedHints={showDetailedHints}
+                onChange={(next) => updateModules({ realismSettings: next })}
+              />
 
               <div className="p-4 rounded-xl bg-surface border border-hairline space-y-2">
                 <p className="text-sm font-medium text-primary">Правила и инструкции агентов</p>

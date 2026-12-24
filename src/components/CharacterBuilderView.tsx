@@ -1,9 +1,42 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Search } from 'lucide-react';
-import { EQUIPMENT_SLOTS, type EquipmentSlotKey, type WorldSchema } from '../types/index.ts';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {
+  EQUIPMENT_SLOTS,
+  type ApiSettings,
+  type CustomWorldParamEntry,
+  type EquipmentItem,
+  type EquipmentSlotKey,
+  type ResourceState,
+  type WorldParamGroup,
+  type WorldSchema,
+  type WorldTechniqueDef,
+} from '../types/index.ts';
 import { WORLD_IMAGES } from '../data/worlds.ts';
 import type { BuilderDraft } from '../services/pipeline.ts';
+import { TECHNIQUE_TYPE_LABELS } from '../services/customItemReview.ts';
+import {
+  CUSTOM_PARAM_STATUS_META,
+  applyGmSuggestedParam,
+  reviewCustomWorldParamWithGm,
+  type CustomParamContext,
+} from '../services/worldParamReview.ts';
 import { SafePortrait } from './shared/AvatarFallback.tsx';
+import { AvatarUploader } from './shared/AvatarUploader.tsx';
+import { GmReviewBadge } from './shared/CustomEntityHelpers.tsx';
+import { CustomGearEditor } from './CustomGearEditor.tsx';
+import { CustomResourceEditor } from './CustomResourceEditor.tsx';
+import { NewAbilityModal } from './NewAbilityModal.tsx';
 import {
   CollapsibleModulesPanel,
   DifficultyAndIronManPanel,
@@ -28,18 +61,27 @@ const PORTRAIT_PRESETS = [
 
 interface CharacterBuilderViewProps {
   world: WorldSchema;
+  apiSettings?: ApiSettings;
+  onSaveWorld?: (world: WorldSchema) => void;
   onCancel: () => void;
   onComplete: (draft: BuilderDraft) => void;
 }
 
 export function CharacterBuilderView({
   world,
+  apiSettings,
+  onSaveWorld,
   onCancel,
   onComplete,
 }: CharacterBuilderViewProps) {
   const [step, setStep] = useState(0);
   const [techCategory, setTechCategory] = useState('Все');
   const [techSearch, setTechSearch] = useState('');
+  const [customSelected, setCustomSelected] = useState<Record<string, boolean>>({});
+  const [reviewingKeys, setReviewingKeys] = useState<Record<string, boolean>>({});
+  const [autoReviewOnNext, setAutoReviewOnNext] = useState(false);
+  const [abilityModalOpen, setAbilityModalOpen] = useState(false);
+  const [editingAbility, setEditingAbility] = useState<WorldTechniqueDef | undefined>(undefined);
 
   const [draft, setDraft] = useState<BuilderDraft>(() => {
     const worldParams: Record<string, string> = {};
@@ -79,8 +121,20 @@ export function CharacterBuilderView({
       stats,
       skills,
       equipment,
+      customEquipment: {},
+      customInventory: [],
       resources,
+      customResources: world.resources.map((r) => ({
+        key: r.key,
+        name: r.name,
+        value: r.initial,
+        min: r.min,
+        max: r.max,
+        unit: r.unit,
+        recoveryRule: 'manual',
+      })),
       selectedTechniqueIds: world.techniques.slice(0, 2).map((t) => t.id),
+      customTechniques: [],
       selectedQuestIds: world.startingQuests[0] ? [world.startingQuests[0].id] : [],
       generateOpening: true,
       difficulty: world.defaultModules?.ironMan
@@ -109,20 +163,103 @@ export function CharacterBuilderView({
   );
   const skillsRemaining = world.skillPointsBudget - skillsSpent;
 
+  const allTechniques = useMemo(
+    () => [...world.techniques, ...(draft.customTechniques ?? [])],
+    [world.techniques, draft.customTechniques],
+  );
+
   const categories = useMemo(() => {
-    const unique = Array.from(new Set(world.techniques.map((t) => t.category)));
+    const unique = Array.from(new Set(allTechniques.map((t) => t.category)));
     return ['Все', ...unique];
-  }, [world.techniques]);
+  }, [allTechniques]);
 
   const filteredTechniques = useMemo(() => {
-    return world.techniques.filter((t) => {
+    return allTechniques.filter((t) => {
       const matchCat = techCategory === 'Все' || t.category === techCategory;
       const q = techSearch.trim().toLowerCase();
       const matchSearch =
         !q || t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q);
       return matchCat && matchSearch;
     });
-  }, [world.techniques, techCategory, techSearch]);
+  }, [allTechniques, techCategory, techSearch]);
+
+  const reviewContext: CustomParamContext = {
+    difficulty: draft.ironMan ? 'nightmare' : draft.difficulty ?? 'medium',
+    ironMan: Boolean(draft.ironMan),
+    lifestyleEnabled: Boolean(draft.lifestyleEnabled),
+    familyTreeEnabled: Boolean(draft.familyTreeEnabled),
+    gachaSystem: Boolean(draft.gachaSystem),
+    antiMetagame: draft.antiMetagame ?? true,
+  };
+
+  const handleSaveCustomTechnique = (
+    ability: WorldTechniqueDef,
+    saveToWorldCatalog = false,
+  ) => {
+    setDraft((prev) => {
+      const existing = prev.customTechniques ?? [];
+      const existsInCustom = existing.some((t) => t.id === ability.id);
+      const nextCustom = existsInCustom
+        ? existing.map((t) => (t.id === ability.id ? ability : t))
+        : [...existing, ability];
+      const nextSelected = prev.selectedTechniqueIds.includes(ability.id)
+        ? prev.selectedTechniqueIds
+        : [...prev.selectedTechniqueIds, ability.id];
+      return {
+        ...prev,
+        customTechniques: nextCustom,
+        selectedTechniqueIds: nextSelected,
+      };
+    });
+
+    if (saveToWorldCatalog && onSaveWorld) {
+      const nextWorldTechs = world.techniques.some((t) => t.id === ability.id)
+        ? world.techniques.map((t) => (t.id === ability.id ? ability : t))
+        : [...world.techniques, ability];
+      onSaveWorld({ ...world, techniques: nextWorldTechs });
+    }
+
+    setAbilityModalOpen(false);
+    setEditingAbility(undefined);
+  };
+
+  const handleDeleteCustomTechnique = (id: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      customTechniques: (prev.customTechniques ?? []).filter((t) => t.id !== id),
+      selectedTechniqueIds: prev.selectedTechniqueIds.filter((tid) => tid !== id),
+    }));
+  };
+
+  const effectiveEquipmentMap: Partial<Record<EquipmentSlotKey, EquipmentItem>> = useMemo(() => {
+    const merged: Partial<Record<EquipmentSlotKey, EquipmentItem>> = {};
+    for (const slot of EQUIPMENT_SLOTS) {
+      const customItem = draft.customEquipment?.[slot.key];
+      if (customItem) {
+        merged[slot.key] = customItem;
+      } else {
+        const presetId = draft.equipment[slot.key];
+        const found = world.equipmentOptions[slot.key]?.find((i) => i.id === presetId);
+        if (found) merged[slot.key] = found;
+      }
+    }
+    return merged;
+  }, [draft.customEquipment, draft.equipment, world.equipmentOptions]);
+
+  const builderResources: ResourceState[] = useMemo(
+    () =>
+      draft.customResources ??
+      world.resources.map((r) => ({
+        key: r.key,
+        name: r.name,
+        value: draft.resources[r.key] ?? r.initial,
+        min: r.min,
+        max: r.max,
+        unit: r.unit,
+        recoveryRule: 'manual' as const,
+      })),
+    [draft.customResources, draft.resources, world.resources],
+  );
 
   const adjustStat = (key: string, delta: number, min: number, max: number) => {
     const current = draft.stats[key] ?? min;
@@ -162,6 +299,132 @@ export function CharacterBuilderView({
           : [...prev.selectedQuestIds, id],
       };
     });
+  };
+
+  const getCustomEntry = (group: WorldParamGroup): CustomWorldParamEntry => {
+    const existing = draft.customWorldParams?.[group.key];
+    if (existing) return existing;
+    return {
+      groupKey: group.key,
+      groupLabel: group.label,
+      name: '',
+      description: '',
+      bonus: '',
+      status: 'unverified',
+    };
+  };
+
+  const updateCustomEntry = (
+    group: WorldParamGroup,
+    patch: Partial<CustomWorldParamEntry>,
+  ) => {
+    const editedContent =
+      'name' in patch || 'description' in patch || 'bonus' in patch;
+
+    setDraft((prev) => {
+      const base: CustomWorldParamEntry = prev.customWorldParams?.[group.key] ?? {
+        groupKey: group.key,
+        groupLabel: group.label,
+        name: '',
+        description: '',
+        bonus: '',
+        status: 'unverified',
+      };
+      const next: CustomWorldParamEntry = {
+        ...base,
+        ...patch,
+        groupKey: group.key,
+        groupLabel: group.label,
+        ...(editedContent
+          ? {
+              status: 'unverified' as const,
+              reviewReason: undefined,
+              suggestedName: undefined,
+              suggestedDescription: undefined,
+              suggestedBonus: undefined,
+              appliedAdjustment: false,
+            }
+          : {}),
+      };
+      return {
+        ...prev,
+        worldParams: {
+          ...prev.worldParams,
+          [group.key]: next.name.trim() || 'Свой вариант',
+        },
+        customWorldParams: {
+          ...(prev.customWorldParams ?? {}),
+          [group.key]: next,
+        },
+      };
+    });
+  };
+
+  const handleReviewCustomGroup = async (group: WorldParamGroup) => {
+    const entry = getCustomEntry(group);
+    if (!entry.name.trim()) return;
+
+    setReviewingKeys((prev) => ({ ...prev, [group.key]: true }));
+    try {
+      const reviewed = await reviewCustomWorldParamWithGm(
+        world,
+        group,
+        entry,
+        {
+          difficulty: draft.difficulty ?? 'medium',
+          ironMan: Boolean(draft.ironMan),
+          lifestyleEnabled: Boolean(draft.lifestyleEnabled),
+          familyTreeEnabled: Boolean(draft.familyTreeEnabled),
+          gachaSystem: Boolean(draft.gachaSystem),
+          antiMetagame: draft.antiMetagame ?? true,
+        },
+        apiSettings,
+      );
+      setDraft((prev) => ({
+        ...prev,
+        worldParams: {
+          ...prev.worldParams,
+          [group.key]: reviewed.name.trim() || 'Свой вариант',
+        },
+        customWorldParams: {
+          ...(prev.customWorldParams ?? {}),
+          [group.key]: reviewed,
+        },
+      }));
+    } catch {
+      setDraft((prev) => ({
+        ...prev,
+        customWorldParams: {
+          ...(prev.customWorldParams ?? {}),
+          [group.key]: {
+            ...entry,
+            status: 'unverified',
+            reviewReason:
+              'Не удалось выполнить проверку — вариант помечен как «Не проверено ИИ».',
+          },
+        },
+      }));
+    } finally {
+      setReviewingKeys((prev) => ({ ...prev, [group.key]: false }));
+    }
+  };
+
+  const handleNextStep = async () => {
+    if (step === 2 && autoReviewOnNext) {
+      const pendingGroups = world.worldParams.filter((group) => {
+        if (!customSelected[group.key]) return false;
+        const entry = getCustomEntry(group);
+        return entry.name.trim().length > 0 && entry.status === 'unverified';
+      });
+      for (const group of pendingGroups) {
+        try {
+          await handleReviewCustomGroup(group);
+        } catch {
+          // Non-blocking fallback
+        }
+      }
+    }
+    setStep((s) => s + 1);
   };
 
   return (
@@ -238,15 +501,17 @@ export function CharacterBuilderView({
                 />
               </div>
               <div>
-                <span className="block text-xs text-secondary mb-2">Выбор портрета</span>
+                <span className="block text-xs text-secondary mb-2">Выбор готового портрета</span>
                 <div className="flex flex-wrap gap-3">
                   {PORTRAIT_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => setDraft({ ...draft, portraitUrl: preset.url })}
+                      onClick={() =>
+                        setDraft({ ...draft, portraitUrl: preset.url, avatarUrl: '' })
+                      }
                       className={`p-2 rounded-xl border transition-colors flex flex-col items-center gap-1.5 ${
-                        draft.portraitUrl === preset.url
+                        !draft.avatarUrl && draft.portraitUrl === preset.url
                           ? 'border-[var(--accent)] bg-accent-soft'
                           : 'border-hairline bg-elevated hover:bg-theme-hover'
                       }`}
@@ -260,11 +525,18 @@ export function CharacterBuilderView({
             </div>
 
             <div className="md:col-span-5 flex flex-col items-center justify-center border-t md:border-t-0 md:border-l border-hairline pt-6 md:pt-0 md:pl-8">
-              <SafePortrait
-                src={draft.portraitUrl}
-                alt={draft.name || 'Портрет героя'}
+              <AvatarUploader
+                src={draft.avatarUrl || draft.portraitUrl}
                 name={draft.name || 'Герой'}
-                className="w-44 h-44"
+                sizeClass="w-40 h-40"
+                roundedClass="rounded-2xl"
+                onChange={(dataUrl) =>
+                  setDraft({
+                    ...draft,
+                    avatarUrl: dataUrl,
+                    portraitUrl: dataUrl,
+                  })
+                }
               />
               <p className="mt-4 font-display text-2xl font-semibold text-primary">
                 {draft.name.trim() || 'Безымянный странник'}
@@ -320,42 +592,220 @@ export function CharacterBuilderView({
 
         {step === 2 && (
           <div className="space-y-8">
-            {world.worldParams.map((group) => (
-              <div key={group.key} className="space-y-3">
-                <div>
-                  <h2 className="text-base font-semibold text-primary">{group.label}</h2>
-                  <p className="text-xs text-secondary">{group.description}</p>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {group.options.map((option) => {
-                    const selected = draft.worldParams[group.key] === option.label;
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        onClick={() =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            worldParams: { ...prev.worldParams, [group.key]: option.label },
-                          }))
-                        }
-                        className={`text-left p-4 rounded-xl border transition-colors ${
-                          selected
-                            ? 'border-[var(--accent)] bg-accent-soft'
-                            : 'border-hairline bg-elevated hover:bg-theme-hover'
-                        }`}
-                      >
-                        <p className="text-sm font-medium text-primary">{option.label}</p>
-                        <p className="mt-1 text-xs text-secondary leading-relaxed">{option.summary}</p>
-                        {option.bonus && (
-                          <p className="mt-2 text-xs text-accent">{option.bonus}</p>
+            {world.worldParams.map((group) => {
+              const isCustom = Boolean(customSelected[group.key]);
+              const entry = getCustomEntry(group);
+              const isReviewing = Boolean(reviewingKeys[group.key]);
+              const statusMeta = CUSTOM_PARAM_STATUS_META[entry.status];
+
+              return (
+                <div key={group.key} className="space-y-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-primary">{group.label}</h2>
+                    <p className="text-xs text-secondary">{group.description}</p>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {group.options.map((option) => {
+                      const selected = !isCustom && draft.worldParams[group.key] === option.label;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => {
+                            setCustomSelected((prev) => ({ ...prev, [group.key]: false }));
+                            setDraft((prev) => {
+                              const nextCustom = { ...(prev.customWorldParams ?? {}) };
+                              delete nextCustom[group.key];
+                              return {
+                                ...prev,
+                                worldParams: { ...prev.worldParams, [group.key]: option.label },
+                                customWorldParams: Object.keys(nextCustom).length > 0 ? nextCustom : undefined,
+                              };
+                            });
+                          }}
+                          className={`text-left p-4 rounded-xl border transition-colors ${
+                            selected
+                              ? 'border-[var(--accent)] bg-accent-soft'
+                              : 'border-hairline bg-elevated hover:bg-theme-hover'
+                          }`}
+                        >
+                          <p className="text-sm font-medium text-primary">{option.label}</p>
+                          <p className="mt-1 text-xs text-secondary leading-relaxed">{option.summary}</p>
+                          {option.bonus && (
+                            <p className="mt-2 text-xs text-accent">{option.bonus}</p>
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    {/* Custom Option Card */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomSelected((prev) => ({ ...prev, [group.key]: true }));
+                        updateCustomEntry(group, {});
+                      }}
+                      className={`text-left p-4 rounded-xl border border-dashed transition-colors ${
+                        isCustom
+                          ? 'border-[var(--accent)] bg-accent-soft'
+                          : 'border-strong bg-elevated/70 hover:bg-theme-hover'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-medium text-primary inline-flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-accent" />
+                          Свой вариант
+                        </p>
+                        {isCustom && (
+                          <span className={`px-2 py-0.5 text-[10px] rounded border ${statusMeta.badgeClass}`}>
+                            {statusMeta.label}
+                          </span>
                         )}
-                      </button>
-                    );
-                  })}
+                      </div>
+                      <p className="mt-1 text-xs text-secondary leading-relaxed">
+                        {isCustom && entry.name.trim()
+                          ? entry.name.trim()
+                          : 'Придумайте собственное название, описание и необязательный бонус.'}
+                      </p>
+                      {isCustom && entry.bonus?.trim() && (
+                        <p className="mt-2 text-xs text-accent">{entry.bonus}</p>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Expanded Custom Option Editor */}
+                  {isCustom && (
+                    <div className="p-4 rounded-xl bg-elevated border border-hairline space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-primary">
+                          Настройка своего варианта: {group.label}
+                        </span>
+                        <span className={`px-2.5 py-0.5 text-[11px] font-medium rounded-md border ${statusMeta.badgeClass}`}>
+                          {statusMeta.label}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <label className="space-y-1 block">
+                          <span className="text-muted">Название</span>
+                          <input
+                            type="text"
+                            value={entry.name}
+                            onChange={(e) => updateCustomEntry(group, { name: e.target.value })}
+                            placeholder="Например: Беглый картограф"
+                            className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline text-primary"
+                          />
+                        </label>
+                        <label className="space-y-1 block">
+                          <span className="text-muted">Модификатор / бонус (необязательно)</span>
+                          <input
+                            type="text"
+                            value={entry.bonus ?? ''}
+                            onChange={(e) => updateCustomEntry(group, { bonus: e.target.value })}
+                            placeholder="Например: +1 Разум или тег «В розыске»"
+                            className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline text-primary"
+                          />
+                        </label>
+                      </div>
+
+                      <label className="space-y-1 block text-xs">
+                        <span className="text-muted">Краткое описание</span>
+                        <textarea
+                          rows={2}
+                          value={entry.description}
+                          onChange={(e) => updateCustomEntry(group, { description: e.target.value })}
+                          placeholder="Как это влияет на прошлое героя, связи или положение в мире?"
+                          className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline text-primary"
+                        />
+                      </label>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={isReviewing || !entry.name.trim()}
+                          onClick={() => void handleReviewCustomGroup(group)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-accent disabled:opacity-50 transition-colors"
+                        >
+                          {isReviewing ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                          )}
+                          {isReviewing ? 'Проверяем…' : 'Проверить у Ведущего'}
+                        </button>
+                      </div>
+
+                      {entry.reviewReason && (
+                        <p className="text-xs text-secondary leading-relaxed border-t border-hairline pt-2.5">
+                          <strong className="text-primary font-medium">Комментарий:</strong>{' '}
+                          {entry.reviewReason}
+                        </p>
+                      )}
+
+                      {entry.status === 'adjusted' &&
+                        (entry.suggestedName ||
+                          entry.suggestedDescription ||
+                          entry.suggestedBonus !== undefined) && (
+                          <div className="p-3 rounded-lg bg-warn-soft/50 border border-[var(--warn)]/40 space-y-2 text-xs">
+                            <p className="font-semibold text-warn">
+                              Предложение Ведущего для баланса
+                            </p>
+                            {entry.suggestedName && (
+                              <p className="text-primary">
+                                <span className="text-muted">Название:</span> {entry.suggestedName}
+                              </p>
+                            )}
+                            {entry.suggestedDescription && (
+                              <p className="text-secondary">
+                                <span className="text-muted">Описание:</span> {entry.suggestedDescription}
+                              </p>
+                            )}
+                            {entry.suggestedBonus !== undefined && (
+                              <p className="text-accent">
+                                <span className="text-muted">Бонус/штраф:</span>{' '}
+                                {entry.suggestedBonus || 'без модификатора'}
+                              </p>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const applied = applyGmSuggestedParam(entry);
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  worldParams: {
+                                    ...prev.worldParams,
+                                    [group.key]: applied.name,
+                                  },
+                                  customWorldParams: {
+                                    ...(prev.customWorldParams ?? {}),
+                                    [group.key]: applied,
+                                  },
+                                }));
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-accent"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              Принять правку Ведущего
+                            </button>
+                          </div>
+                        )}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
+
+            {Object.values(customSelected).some(Boolean) && (
+              <label className="inline-flex items-center gap-2 text-xs text-secondary cursor-pointer pt-2 border-t border-hairline">
+                <input
+                  type="checkbox"
+                  checked={autoReviewOnNext}
+                  onChange={(e) => setAutoReviewOnNext(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                Автоматически проверять непроверенные «Свои варианты» при нажатии «Далее» (не блокирует переход при ошибке)
+              </label>
+            )}
           </div>
         )}
 
@@ -452,7 +902,7 @@ export function CharacterBuilderView({
         {step === 5 && (
           <div className="space-y-8">
             <div>
-              <h2 className="text-base font-semibold text-primary mb-4">Слоты снаряжения (9 позиций)</h2>
+              <h2 className="text-base font-semibold text-primary mb-4">Базовые слоты снаряжения (9 позиций)</h2>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {EQUIPMENT_SLOTS.map((slot) => {
                   const options = world.equipmentOptions[slot.key] ?? [];
@@ -465,10 +915,15 @@ export function CharacterBuilderView({
                         id={`slot-${slot.key}`}
                         value={draft.equipment[slot.key] ?? ''}
                         onChange={(e) =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            equipment: { ...prev.equipment, [slot.key]: e.target.value },
-                          }))
+                          setDraft((prev) => {
+                            const nextCustomEq = { ...(prev.customEquipment ?? {}) };
+                            delete nextCustomEq[slot.key];
+                            return {
+                              ...prev,
+                              equipment: { ...prev.equipment, [slot.key]: e.target.value },
+                              customEquipment: nextCustomEq,
+                            };
+                          })
                         }
                         className="w-full px-3 py-2 text-xs rounded-lg bg-elevated border border-hairline text-primary focus:outline-none focus:border-[var(--accent)]"
                       >
@@ -485,39 +940,44 @@ export function CharacterBuilderView({
             </div>
 
             <div className="border-t border-hairline pt-6">
-              <h2 className="text-base font-semibold text-primary mb-4">Ресурсы с лимитами</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {world.resources.map((res) => {
-                  const current = draft.resources[res.key] ?? res.initial;
-                  return (
-                    <div key={res.key} className="p-4 rounded-xl bg-elevated border border-hairline space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-primary">{res.name}</span>
-                        <span className="font-mono-data text-muted">
-                          {res.min}–{res.max} {res.unit}
-                        </span>
-                      </div>
-                      <input
-                        type="number"
-                        min={res.min}
-                        max={res.max}
-                        value={current}
-                        onChange={(e) =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            resources: {
-                              ...prev.resources,
-                              [res.key]: Math.min(Math.max(Number(e.target.value) || res.min, res.min), res.max),
-                            },
-                          }))
-                        }
-                        className="w-full px-3 py-1.5 text-sm font-mono-data rounded-lg bg-surface border border-hairline text-primary"
-                      />
-                      <p className="text-[11px] text-muted">{res.description}</p>
-                    </div>
-                  );
-                })}
-              </div>
+              <CustomGearEditor
+                equipment={effectiveEquipmentMap}
+                inventory={draft.customInventory ?? []}
+                world={world}
+                apiSettings={apiSettings}
+                reviewContext={reviewContext}
+                heading="Свои предметы и инвентарь"
+                onChange={({ equipment, inventory }) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    customEquipment: equipment,
+                    customInventory: inventory,
+                  }))
+                }
+              />
+            </div>
+
+            <div className="border-t border-hairline pt-6">
+              <CustomResourceEditor
+                resources={builderResources}
+                world={world}
+                apiSettings={apiSettings}
+                reviewContext={reviewContext}
+                heading="Ресурсы и счётчики"
+                onChange={(nextResources) =>
+                  setDraft((prev) => {
+                    const nextMap: Record<string, number> = {};
+                    nextResources.forEach((r) => {
+                      nextMap[r.key] = r.value;
+                    });
+                    return {
+                      ...prev,
+                      resources: nextMap,
+                      customResources: nextResources,
+                    };
+                  })
+                }
+              />
             </div>
           </div>
         )}
@@ -541,45 +1001,111 @@ export function CharacterBuilderView({
                   </button>
                 ))}
               </div>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-muted absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={techSearch}
-                  onChange={(e) => setTechSearch(e.target.value)}
-                  placeholder="Поиск приёмов…"
-                  className="pl-8 pr-3 py-1.5 text-xs rounded-lg bg-elevated border border-hairline text-primary focus:outline-none focus:border-[var(--accent)]"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={techSearch}
+                    onChange={(e) => setTechSearch(e.target.value)}
+                    placeholder="Поиск приёмов…"
+                    className="pl-8 pr-3 py-1.5 text-xs rounded-lg bg-elevated border border-hairline text-primary focus:outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingAbility(undefined);
+                    setAbilityModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-accent whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Добавить приём
+                </button>
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredTechniques.map((tech) => {
                 const selected = draft.selectedTechniqueIds.includes(tech.id);
+                const isCustom = Boolean(
+                  (draft.customTechniques ?? []).some((ct) => ct.id === tech.id),
+                );
                 return (
-                  <button
+                  <div
                     key={tech.id}
-                    type="button"
-                    onClick={() => toggleTechnique(tech.id)}
-                    className={`text-left p-4 rounded-xl border transition-colors ${
+                    className={`p-4 rounded-xl border transition-colors ${
                       selected
                         ? 'border-[var(--accent)] bg-accent-soft'
                         : 'border-hairline bg-elevated hover:bg-theme-hover'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
+                      <button
+                        type="button"
+                        onClick={() => toggleTechnique(tech.id)}
+                        className="text-left flex-1 min-w-0"
+                      >
                         <p className="text-sm font-medium text-primary">{tech.name}</p>
                         <p className="text-xs text-muted">
                           {tech.category}
                           <span className="mx-1.5" aria-hidden="true">·</span>
                           Цена: {tech.cost}
                         </p>
+                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isCustom && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAbility(tech);
+                                setAbilityModalOpen(true);
+                              }}
+                              className="p-1 rounded text-muted hover:text-primary"
+                              aria-label={`Редактировать приём ${tech.name}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomTechnique(tech.id)}
+                              className="p-1 rounded text-muted hover:text-danger"
+                              aria-label={`Удалить приём ${tech.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                        {selected && <Check className="w-4 h-4 text-accent shrink-0" />}
                       </div>
-                      {selected && <Check className="w-4 h-4 text-accent shrink-0" />}
                     </div>
-                    <p className="mt-2 text-xs text-secondary leading-relaxed">{tech.description}</p>
-                  </button>
+                    <p
+                      onClick={() => toggleTechnique(tech.id)}
+                      className="mt-2 text-xs text-secondary leading-relaxed cursor-pointer"
+                    >
+                      {tech.description}
+                    </p>
+                    {(tech.techniqueType || (tech.tags && tech.tags.length > 0) || tech.gmReview) && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {tech.techniqueType && (
+                          <span className="px-1.5 py-0.5 rounded bg-surface border border-hairline text-primary">
+                            {TECHNIQUE_TYPE_LABELS[tech.techniqueType]}
+                          </span>
+                        )}
+                        {tech.tags?.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-1.5 py-0.5 rounded bg-surface border border-hairline text-muted"
+                          >
+                            #{tag}
+                          </span>
+                        ))}
+                        <GmReviewBadge review={tech.gmReview} />
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -619,7 +1145,7 @@ export function CharacterBuilderView({
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center gap-5 border-b border-hairline pb-5">
               <SafePortrait
-                src={draft.portraitUrl}
+                src={draft.avatarUrl || draft.portraitUrl}
                 alt={draft.name || 'Герой'}
                 name={draft.name || 'Герой'}
                 className="w-20 h-20"
@@ -655,9 +1181,38 @@ export function CharacterBuilderView({
                   <span className="mx-2" aria-hidden="true">·</span>
                   Заданий: {draft.selectedQuestIds.length}
                   <span className="mx-2" aria-hidden="true">·</span>
-                  Слотов экипировки: {Object.keys(draft.equipment).length} / 9
+                  Слотов экипировки: {Object.keys(effectiveEquipmentMap).length} / 9
+                  {(draft.customInventory?.length ?? 0) > 0 && (
+                    <>
+                      <span className="mx-2" aria-hidden="true">·</span>
+                      В сумке: {draft.customInventory?.length}
+                    </>
+                  )}
+                  <span className="mx-2" aria-hidden="true">·</span>
+                  Ресурсов: {builderResources.length}
                 </p>
                 <p className="text-secondary leading-relaxed">{draft.bio || 'Биография не заполнена.'}</p>
+                {Object.keys(draft.worldParams).length > 0 && (
+                  <div className="pt-2 space-y-1">
+                    {world.worldParams.map((g) => {
+                      const val = draft.worldParams[g.key];
+                      const custom = draft.customWorldParams?.[g.key];
+                      if (!val) return null;
+                      return (
+                        <p key={g.key} className="text-[11px] text-secondary">
+                          <span className="text-muted">{g.label}:</span>{' '}
+                          <span className="text-primary font-medium">{val}</span>
+                          {custom?.bonus ? <span className="text-accent"> ({custom.bonus})</span> : null}
+                          {custom && (
+                            <span className="ml-1.5 text-muted">
+                              · {CUSTOM_PARAM_STATUS_META[custom.status].label}
+                            </span>
+                          )}
+                        </p>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -718,8 +1273,9 @@ export function CharacterBuilderView({
         {step < STEPS.length - 1 ? (
           <button
             type="button"
-            onClick={() => setStep((s) => s + 1)}
-            className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium rounded-lg bg-accent transition-colors"
+            disabled={Object.values(reviewingKeys).some(Boolean)}
+            onClick={() => void handleNextStep()}
+            className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium rounded-lg bg-accent disabled:opacity-60 transition-colors"
           >
             Далее
             <ArrowRight className="w-4 h-4" />
@@ -735,6 +1291,23 @@ export function CharacterBuilderView({
           </button>
         )}
       </div>
+
+      {abilityModalOpen && (
+        <NewAbilityModal
+          world={world}
+          resources={builderResources}
+          existingCategories={categories.filter((c) => c !== 'Все')}
+          initialAbility={editingAbility}
+          apiSettings={apiSettings}
+          reviewContext={reviewContext}
+          canSaveToWorldCatalog={Boolean(onSaveWorld)}
+          onClose={() => {
+            setAbilityModalOpen(false);
+            setEditingAbility(undefined);
+          }}
+          onCreate={handleSaveCustomTechnique}
+        />
+      )}
     </div>
   );
 }

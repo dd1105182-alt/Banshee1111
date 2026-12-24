@@ -332,6 +332,8 @@ export default function App() {
         {route === 'builder' && builderWorld && (
           <CharacterBuilderView
             world={builderWorld}
+            apiSettings={state.apiSettings}
+            onSaveWorld={handleSaveWorld}
             onCancel={() => setRoute('hub')}
             onComplete={handleCompleteBuilder}
           />
@@ -394,6 +396,7 @@ export default function App() {
                   world={activeWorld}
                   apiSettings={state.apiSettings}
                   onUpdateCampaign={updateCampaign}
+                  onSaveWorld={handleSaveWorld}
                   onNotice={setNotice}
                   initialCharacterId={focusCharId}
                 />

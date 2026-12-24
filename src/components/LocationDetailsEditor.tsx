@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { MapPin, Plus, Trash2 } from 'lucide-react';
 import type { Campaign, WorldLocation } from '../types/index.ts';
+import { getCharacterAvatar } from '../services/avatar.ts';
 import { SafePortrait } from './shared/AvatarFallback.tsx';
 
 interface LocationDetailsEditorProps {
@@ -117,7 +118,7 @@ export function LocationDetailsEditor({
                         className="flex items-center gap-2 text-primary hover:text-accent transition-colors text-left truncate"
                       >
                         <SafePortrait
-                          src={char.portraitUrl}
+                          src={getCharacterAvatar(char)}
                           alt={char.name}
                           name={char.name}
                           className="w-7 h-7"

@@ -40,7 +40,13 @@ import {
   compressCampaignMemories,
   runGameTurnPipeline,
 } from '../services/pipeline.ts';
+import { getCharacterAvatar } from '../services/avatar.ts';
+import {
+  RESOURCE_RECOVERY_LABELS,
+  getResourceColorMeta,
+} from '../services/customItemReview.ts';
 import { SafeBackdrop, SafePortrait } from './shared/AvatarFallback.tsx';
+import { ResourceGlyph } from './shared/CustomEntityHelpers.tsx';
 import { NarrativeText, WOUND_LABELS } from './shared/NarrativeText.tsx';
 
 interface GameTableViewProps {
@@ -539,9 +545,18 @@ export function GameTableView({
           <button
             type="button"
             onClick={() => setDrawerOpen((o) => !o)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-hairline bg-surface hover:bg-theme-hover text-primary transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 pl-1.5 pr-3 py-1 text-xs font-medium rounded-lg border border-hairline bg-surface hover:bg-theme-hover text-primary transition-colors whitespace-nowrap shrink-0"
           >
-            <PanelRightOpen className="w-3.5 h-3.5" />
+            {hero ? (
+              <SafePortrait
+                src={getCharacterAvatar(hero)}
+                alt={hero.name}
+                name={hero.name}
+                className="w-5 h-5 rounded-md"
+              />
+            ) : (
+              <PanelRightOpen className="w-3.5 h-3.5 ml-1.5" />
+            )}
             Герой
           </button>
         </div>
@@ -568,7 +583,7 @@ export function GameTableView({
                   <div className="flex items-center gap-2.5 min-w-0">
                     {readingSettings.showPortraits && turn.mode === 'action' && hero && (
                       <SafePortrait
-                        src={hero.portraitUrl}
+                        src={getCharacterAvatar(hero)}
                         alt={hero.name}
                         name={hero.name}
                         className="w-7 h-7"
@@ -688,8 +703,14 @@ export function GameTableView({
                                     setInspectedChar(char);
                                   }
                                 }}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md bg-elevated border border-hairline hover:border-[var(--accent)] text-primary transition-colors"
+                                className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 text-xs rounded-md bg-elevated border border-hairline hover:border-[var(--accent)] text-primary transition-colors"
                               >
+                                <SafePortrait
+                                  src={getCharacterAvatar(char)}
+                                  alt={entry.name}
+                                  name={entry.name}
+                                  className="w-5 h-5 rounded-sm"
+                                />
                                 <span className="font-medium">{entry.name}</span>
                                 {entry.tag && (
                                   <span className="text-[10px] text-accent">{entry.tag}</span>
@@ -1121,14 +1142,35 @@ export function GameTableView({
           {/* Compact Footer Status Bar: Resources, Turn/Page Counter & Active Model */}
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-mono-data text-muted px-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              {hero?.resources.map((res) => (
-                <span key={res.key} className="text-secondary">
-                  <span className="font-sans text-muted mr-1">{res.name}:</span>
-                  <span className="text-primary font-medium">
-                    {res.value}/{res.max}
+              {hero?.resources.map((res) => {
+                const colorMeta = getResourceColorMeta(res.color);
+                const titleParts = [
+                  res.unit ? `Ед.: ${res.unit}` : '',
+                  res.recoveryRule
+                    ? `Восстановление: ${RESOURCE_RECOVERY_LABELS[res.recoveryRule]}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <span
+                    key={res.key}
+                    title={titleParts || undefined}
+                    className="inline-flex items-center gap-1 text-secondary"
+                  >
+                    {res.icon && res.icon !== 'none' && (
+                      <ResourceGlyph
+                        iconId={res.icon}
+                        className={`w-3 h-3 shrink-0 ${colorMeta.textClass}`}
+                      />
+                    )}
+                    <span className="font-sans text-muted">{res.name}:</span>
+                    <span className={`font-medium ${res.color ? colorMeta.textClass : 'text-primary'}`}>
+                      {res.value}/{res.max}
+                    </span>
                   </span>
-                </span>
-              ))}
+                );
+              })}
               {hero && (
                 <span className="text-secondary">
                   <span className="font-sans text-muted mr-1">Состояние:</span>
@@ -1161,7 +1203,7 @@ export function GameTableView({
             <div className="flex items-center gap-3 min-w-0">
               {readingSettings.showPortraits && (
                 <SafePortrait
-                  src={hero.portraitUrl}
+                  src={getCharacterAvatar(hero)}
                   alt={hero.name}
                   name={hero.name}
                   className="w-14 h-14"

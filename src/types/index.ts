@@ -15,6 +15,7 @@ export type ChronicleTab =
   | 'sessions'
   | 'memory'
   | 'factions'
+  | 'rumors'
   | 'stitch'
   | 'saves'
   | 'gallery';
@@ -91,6 +92,18 @@ export interface DamageModifier {
   value: number;
 }
 
+export type ItemCategory = 'weapon' | 'armor' | 'accessory' | 'consumable' | 'other';
+
+export interface GmBalanceReview {
+  status: CustomWorldParamReviewStatus;
+  reason?: string;
+  suggestedName?: string;
+  suggestedDescription?: string;
+  suggestedModifier?: string;
+  suggestedCost?: string;
+  appliedAdjustment?: boolean;
+}
+
 export interface EquipmentItem {
   id: string;
   name: string;
@@ -99,6 +112,11 @@ export interface EquipmentItem {
   modifier?: string;
   damageModifiers?: DamageModifier[];
   instructions?: AgentInstruction[];
+  itemCategory?: ItemCategory;
+  quantity?: number;
+  weight?: number;
+  isCustom?: boolean;
+  gmReview?: GmBalanceReview;
 }
 
 export interface WorldStatDef {
@@ -128,6 +146,7 @@ export interface WorldResourceDef {
 }
 
 export type AbilityCooldownType = 'none' | 'combat' | 'scene' | 'day' | 'turns';
+export type TechniqueType = 'attack' | 'defense' | 'support' | 'passive' | 'aoe';
 
 export interface WorldTechniqueDef {
   id: string;
@@ -150,6 +169,10 @@ export interface WorldTechniqueDef {
   instantEffect?: boolean;
   instantEffectName?: string;
   isAoe?: boolean;
+  techniqueType?: TechniqueType;
+  tags?: string[];
+  damageModifier?: string;
+  gmReview?: GmBalanceReview;
 }
 
 export interface WorldParamGroup {
@@ -164,6 +187,26 @@ export interface WorldQuestTemplate {
   title: string;
   hook: string;
   difficulty: 'Низкая' | 'Средняя' | 'Высокая';
+}
+
+export type CustomWorldParamReviewStatus =
+  | 'unverified'
+  | 'approved'
+  | 'adjusted'
+  | 'rejected';
+
+export interface CustomWorldParamEntry {
+  groupKey: string;
+  groupLabel: string;
+  name: string;
+  description: string;
+  bonus?: string;
+  status: CustomWorldParamReviewStatus;
+  reviewReason?: string;
+  suggestedName?: string;
+  suggestedDescription?: string;
+  suggestedBonus?: string;
+  appliedAdjustment?: boolean;
 }
 
 export interface WorldSchema {
@@ -211,6 +254,8 @@ export interface QuestRecord {
   progress: string;
 }
 
+export type ResourceRecoveryRule = 'manual' | 'turn' | 'rest' | 'daily';
+
 export interface ResourceState {
   key: string;
   name: string;
@@ -218,6 +263,11 @@ export interface ResourceState {
   min: number;
   max: number;
   unit: string;
+  color?: string;
+  icon?: string;
+  recoveryRule?: ResourceRecoveryRule;
+  isCustom?: boolean;
+  gmReview?: GmBalanceReview;
 }
 
 export type CharacterImportance = 'background' | 'secondary' | 'key';
@@ -237,6 +287,7 @@ export interface CharacterRelation {
   targetId: string;
   facets: string[];
   note?: string;
+  isSecret?: boolean;
 }
 
 export interface ScheduleSlot {
@@ -280,6 +331,33 @@ export interface StatusEffect {
   instructions?: AgentInstruction[];
 }
 
+export interface PregnancyStatus {
+  isPregnant: boolean;
+  conceptionTurn?: number;
+  conceptionDay?: number;
+  dueDay?: number;
+  partnerId?: string;
+  partnerName?: string;
+  note?: string;
+}
+
+export type MaritalStatus =
+  | 'single'
+  | 'in_relationship'
+  | 'engaged'
+  | 'married'
+  | 'widowed'
+  | 'divorced'
+  | 'complicated';
+
+export interface BodySensitivityZone {
+  id: string;
+  label: string;
+  value: number; // 0..100
+  note?: string;
+  isCustom?: boolean;
+}
+
 export interface CharacterProfile {
   id: string;
   name: string;
@@ -289,11 +367,13 @@ export interface CharacterProfile {
   inParty: boolean;
   inScene: boolean;
   portraitUrl: string;
+  avatarUrl?: string;
   bio: string;
   personality: string;
   appearance: string;
   wound: WoundStage;
   worldParams: Record<string, string>;
+  customWorldParams?: Record<string, CustomWorldParamEntry>;
   stats: Record<string, number>;
   skills: Record<string, number>;
   equipment: Partial<Record<EquipmentSlotKey, EquipmentItem>>;
@@ -314,11 +394,23 @@ export interface CharacterProfile {
   speechStyle?: string;
   hiddenGoals?: string;
   appearanceTags?: string[];
+  attractiveness?: number; // 0..100
+  opennessStyle?: number; // 0..100
+  physique?: string;
+  physiqueBonus?: string;
+  intimacyPreferences?: string;
+  intimacyBoundaries?: string;
+  pregnancy?: PregnancyStatus;
+  maritalStatus?: MaritalStatus;
+  libidoLevel?: number; // 0..100
+  fetishes?: string[];
+  bodySensitivity?: BodySensitivityZone[];
   relations?: CharacterRelation[];
   family?: FamilyRelation[];
   schedule?: ScheduleSlot[];
   goals?: NpcGoal[];
   wounds?: WoundEntry[];
+  manualOverrides?: Record<string, boolean>;
 }
 
 export type ActionMode = 'action' | 'private' | 'ooc';
@@ -488,6 +580,22 @@ export interface OffscreenEvent {
   impact: string;
 }
 
+export type RumorReliability = 'low' | 'medium' | 'high' | 'confirmed';
+
+export interface RumorRecord {
+  id: string;
+  title: string;
+  content: string;
+  zoneOrFaction: string;
+  locationId?: string;
+  knownLocationIds?: string[];
+  witnesses?: string[];
+  reliability: RumorReliability;
+  isHidden: boolean;
+  sourceTurn?: number;
+  updatedAt: string;
+}
+
 export interface LocationRoom {
   id: string;
   name: string;
@@ -541,6 +649,32 @@ export interface LoveAtFirstSightSettings {
   lastTriggeredTurn: number;
 }
 
+export type PregnancyFrequency = 'low' | 'medium' | 'high';
+export type HardChoiceFrequency = 'low' | 'medium' | 'high';
+
+export interface WorldRealismSettings {
+  worldBeautyDensity: number; // 0..100
+  worldProvocativeness: number; // 0..100
+  worldCrueltyAndThreats: number; // 0..100
+  worldIntimacyRealism: boolean;
+  pregnancyEnabled: boolean;
+  pregnancyFrequency: PregnancyFrequency;
+  unhealthyLoveEnabled: boolean;
+  unhealthyLoveChance: number; // 0..100
+  fetishesEnabled: boolean;
+  fetishCatalog: string[];
+  libidoEnabled: boolean;
+  hardChoicesEnabled: boolean;
+  hardChoicesFrequency: HardChoiceFrequency;
+  hardChoicesCooldownTurns: number;
+  lastHardChoiceTurn: number;
+  allowPhysiqueStatBonus?: boolean;
+  threatCooldownTurns: number;
+  intimacyCooldownTurns: number;
+  lastThreatTurn: number;
+  lastIntimacyTurn: number;
+}
+
 export type GameDifficulty = 'no_rules' | 'easy' | 'medium' | 'hard' | 'nightmare';
 
 export interface CampaignModules {
@@ -562,11 +696,13 @@ export interface CampaignModules {
     slowTravel: boolean;
     scarceResources: boolean;
     dynamicFactions: boolean;
+    dynamicReputation?: boolean;
   };
   customPromptNote: string;
   adultContent?: AdultContentSettings;
   loveAtFirstSight?: LoveAtFirstSightSettings;
   worldRevolvesAroundYou?: boolean;
+  realismSettings?: WorldRealismSettings;
 }
 
 export interface CampaignSave {
@@ -725,7 +861,50 @@ export type GmOperationType =
   | 'effectCatalog.upsert'
   | 'offscreen.upsert'
   | 'pact.upsert'
-  | 'romance.update';
+  | 'romance.update'
+  | 'rumor.upsert'
+  | 'rumor.delete'
+  | 'dilemma.upsert'
+  | 'dilemma.delete';
+
+export type MoralDilemmaDirectionType = 'self_sacrifice' | 'shift_cost' | 'refuse' | 'risk_bypass';
+
+export interface MoralDilemmaConsequence {
+  id: string;
+  label: string;
+  category: 'freedom' | 'status' | 'resource' | 'relation' | 'safety' | 'reputation' | 'other';
+  detail: string;
+  active: boolean;
+  rolledBack?: boolean;
+}
+
+export interface MoralDilemmaRecord {
+  id: string;
+  title: string;
+  promptSummary: string;
+  chosenDirection?: MoralDilemmaDirectionType;
+  chosenDirectionLabel?: string;
+  status: 'open' | 'resolved' | 'rolled_back';
+  turnNumber: number;
+  consequences: MoralDilemmaConsequence[];
+  isHidden?: boolean;
+  updatedAt: string;
+}
+
+export interface ManualOverrideConflict {
+  id: string;
+  timestamp: string;
+  source: 'turn' | 'gm-chat';
+  turnNumber: number;
+  entityType: 'character' | 'campaign' | 'rumor' | 'dilemma';
+  entityId: string;
+  entityLabel: string;
+  fieldKey: string;
+  fieldLabel: string;
+  currentValueSummary: string;
+  proposedValueSummary: string;
+  proposedOperation: GmOperation;
+}
 
 export interface GmOperation {
   id: string;
@@ -806,6 +985,10 @@ export interface Campaign {
   turns: TurnEntry[];
   memories: MemoryCard[];
   factions: FactionState[];
+  rumors?: RumorRecord[];
+  dilemmas?: MoralDilemmaRecord[];
+  manualOverrides?: Record<string, boolean>;
+  manualOverrideConflicts?: ManualOverrideConflict[];
   offscreenEvents: OffscreenEvent[];
   locations: WorldLocation[];
   lore: LoreEntry[];

@@ -18,15 +18,24 @@ import type {
   InstructionTargetAgent,
   LocationRoom,
   LocationStorage,
+  ManualOverrideConflict,
+  MoralDilemmaConsequence,
+  MoralDilemmaDirectionType,
+  MoralDilemmaRecord,
   OffscreenEvent,
   PactPenaltySeverity,
   PactRecord,
   PactStatus,
+  PregnancyStatus,
   RejectedGmOperation,
+  RumorRecord,
   WorldCalendarEvent,
   WorldTechniqueDef,
   WoundStage,
 } from '../types/index.ts';
+import { sanitizeWorldRealism } from './worldSwitches.ts';
+import { sanitizeRumorReliability } from './rumors.ts';
+import { sanitizeBodySensitivity, sanitizeMaritalStatus } from '../data/fetishCatalog.ts';
 
 const ALLOWED_OP_TYPES = new Set<GmOperationType>([
   'character.upsert',
@@ -53,6 +62,10 @@ const ALLOWED_OP_TYPES = new Set<GmOperationType>([
   'offscreen.upsert',
   'pact.upsert',
   'romance.update',
+  'rumor.upsert',
+  'rumor.delete',
+  'dilemma.upsert',
+  'dilemma.delete',
 ]);
 
 const FORBIDDEN_KEYS = new Set<string>([
@@ -142,7 +155,7 @@ export const GM_CONTROL_MODE_LABELS: Record<GmControlMode, string> = {
 
 export const GM_OPERATIONS_PROMPT_SPEC = [
   'Для точечных правок игрового состояния ты можешь добавить в JSON поле "gmOperations": [...].',
-  'Допустимые типы операций: character.upsert, character.archive, character.ability, character.effect, character.inventory, character.resource, quest.upsert, quest.archive, faction.upsert, calendar.update, calendar.event, memory.upsert, memory.delete, lore.upsert, map.move, map.location, scene.update, module.update, template.upsert, abilityCatalog.upsert, effectCatalog.upsert, offscreen.upsert, pact.upsert, romance.update.',
+  'Допустимые типы операций: character.upsert, character.archive, character.ability, character.effect, character.inventory, character.resource, quest.upsert, quest.archive, faction.upsert, calendar.update, calendar.event, memory.upsert, memory.delete, lore.upsert, map.move, map.location, scene.update, module.update, template.upsert, abilityCatalog.upsert, effectCatalog.upsert, offscreen.upsert, pact.upsert, romance.update, rumor.upsert, rumor.delete.',
   'Формат элемента: {"type": "...", "target": "имя или id", "summary": "краткое описание", "payload": {...}}.',
   'ЗАПРЕЩЕНО изменять API-ключи (BYOK), профили провайдеров, настройки прокси/безопасности, маршруты и код приложения (src/, server.ts, package.json) — такие операции отклоняются.',
 ].join('\n');
@@ -322,6 +335,12 @@ function buildOperationPath(op: GmOperation): string {
       return `pacts.${target}`;
     case 'romance.update':
       return 'romancePreferences';
+    case 'rumor.upsert':
+    case 'rumor.delete':
+      return `rumors.${target}`;
+    case 'dilemma.upsert':
+    case 'dilemma.delete':
+      return `dilemmas.${target}`;
   }
 }
 
@@ -398,6 +417,10 @@ function buildSnapshotPayload(campaign: Campaign): string {
     abilityCatalog: campaign.abilityCatalog ?? [],
     effectCatalog: campaign.effectCatalog ?? [],
     romancePreferences: campaign.romancePreferences,
+    rumors: campaign.rumors ?? [],
+    dilemmas: campaign.dilemmas ?? [],
+    manualOverrides: campaign.manualOverrides ?? {},
+    manualOverrideConflicts: campaign.manualOverrideConflicts ?? [],
     pacts: campaign.pacts ?? [],
     pactViolations: campaign.pactViolations ?? [],
   };
@@ -426,6 +449,10 @@ function restoreSnapshotSlice(campaign: Campaign, stateJson: string): Campaign |
       abilityCatalog: parsed.abilityCatalog ?? campaign.abilityCatalog,
       effectCatalog: parsed.effectCatalog ?? campaign.effectCatalog,
       romancePreferences: parsed.romancePreferences ?? campaign.romancePreferences,
+      rumors: parsed.rumors ?? campaign.rumors,
+      dilemmas: parsed.dilemmas ?? campaign.dilemmas,
+      manualOverrides: parsed.manualOverrides ?? campaign.manualOverrides,
+      manualOverrideConflicts: parsed.manualOverrideConflicts ?? campaign.manualOverrideConflicts,
       pacts: parsed.pacts ?? campaign.pacts,
       pactViolations: parsed.pactViolations ?? campaign.pactViolations,
     };
@@ -622,6 +649,77 @@ function applySingleOperation(
           appearanceTags: Array.isArray(p.appearanceTags)
             ? p.appearanceTags.filter((t): t is string => typeof t === 'string')
             : existing.appearanceTags,
+          attractiveness:
+            typeof p.attractiveness === 'number' && Number.isFinite(p.attractiveness)
+              ? Math.min(100, Math.max(0, Math.round(p.attractiveness)))
+              : existing.attractiveness,
+          opennessStyle:
+            typeof p.opennessStyle === 'number' && Number.isFinite(p.opennessStyle)
+              ? Math.min(100, Math.max(0, Math.round(p.opennessStyle)))
+              : existing.opennessStyle,
+          physique: typeof p.physique === 'string' ? p.physique : existing.physique,
+          physiqueBonus:
+            typeof p.physiqueBonus === 'string' ? p.physiqueBonus : existing.physiqueBonus,
+          intimacyPreferences:
+            typeof p.intimacyPreferences === 'string'
+              ? p.intimacyPreferences
+              : existing.intimacyPreferences,
+          intimacyBoundaries:
+            typeof p.intimacyBoundaries === 'string'
+              ? p.intimacyBoundaries
+              : existing.intimacyBoundaries,
+          pregnancy: isRecord(p.pregnancy)
+            ? ({
+                isPregnant:
+                  typeof p.pregnancy.isPregnant === 'boolean'
+                    ? p.pregnancy.isPregnant
+                    : existing.pregnancy?.isPregnant ?? false,
+                conceptionTurn:
+                  typeof p.pregnancy.conceptionTurn === 'number' &&
+                  Number.isFinite(p.pregnancy.conceptionTurn)
+                    ? Math.round(p.pregnancy.conceptionTurn)
+                    : existing.pregnancy?.conceptionTurn,
+                conceptionDay:
+                  typeof p.pregnancy.conceptionDay === 'number' &&
+                  Number.isFinite(p.pregnancy.conceptionDay)
+                    ? Math.max(1, Math.round(p.pregnancy.conceptionDay))
+                    : existing.pregnancy?.conceptionDay,
+                dueDay:
+                  typeof p.pregnancy.dueDay === 'number' && Number.isFinite(p.pregnancy.dueDay)
+                    ? Math.max(1, Math.round(p.pregnancy.dueDay))
+                    : existing.pregnancy?.dueDay,
+                partnerId:
+                  typeof p.pregnancy.partnerId === 'string'
+                    ? p.pregnancy.partnerId
+                    : existing.pregnancy?.partnerId,
+                partnerName:
+                  typeof p.pregnancy.partnerName === 'string'
+                    ? p.pregnancy.partnerName
+                    : existing.pregnancy?.partnerName,
+                note:
+                  typeof p.pregnancy.note === 'string'
+                    ? p.pregnancy.note
+                    : existing.pregnancy?.note,
+              } satisfies PregnancyStatus)
+            : existing.pregnancy,
+          maritalStatus:
+            p.maritalStatus !== undefined
+              ? sanitizeMaritalStatus(p.maritalStatus) ?? existing.maritalStatus
+              : existing.maritalStatus,
+          libidoLevel: existing.isPlayer
+            ? undefined
+            : typeof p.libidoLevel === 'number' && Number.isFinite(p.libidoLevel)
+              ? Math.min(100, Math.max(0, Math.round(p.libidoLevel)))
+              : typeof p.sexDrive === 'number' && Number.isFinite(p.sexDrive)
+                ? Math.min(100, Math.max(0, Math.round(p.sexDrive)))
+                : existing.libidoLevel,
+          fetishes: Array.isArray(p.fetishes)
+            ? p.fetishes.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+            : existing.fetishes,
+          bodySensitivity:
+            p.bodySensitivity !== undefined
+              ? sanitizeBodySensitivity(p.bodySensitivity) ?? existing.bodySensitivity
+              : existing.bodySensitivity,
           relations: Array.isArray(p.relations)
             ? (p.relations as CharacterProfile['relations'])
             : existing.relations,
@@ -721,6 +819,52 @@ function applySingleOperation(
         appearanceTags: Array.isArray(p.appearanceTags)
           ? p.appearanceTags.filter((t): t is string => typeof t === 'string')
           : undefined,
+        attractiveness:
+          typeof p.attractiveness === 'number' && Number.isFinite(p.attractiveness)
+            ? Math.min(100, Math.max(0, Math.round(p.attractiveness)))
+            : undefined,
+        opennessStyle:
+          typeof p.opennessStyle === 'number' && Number.isFinite(p.opennessStyle)
+            ? Math.min(100, Math.max(0, Math.round(p.opennessStyle)))
+            : undefined,
+        physique: typeof p.physique === 'string' ? p.physique : undefined,
+        physiqueBonus: typeof p.physiqueBonus === 'string' ? p.physiqueBonus : undefined,
+        intimacyPreferences:
+          typeof p.intimacyPreferences === 'string' ? p.intimacyPreferences : undefined,
+        intimacyBoundaries:
+          typeof p.intimacyBoundaries === 'string' ? p.intimacyBoundaries : undefined,
+        pregnancy: isRecord(p.pregnancy)
+          ? ({
+              isPregnant: Boolean(p.pregnancy.isPregnant),
+              conceptionTurn:
+                typeof p.pregnancy.conceptionTurn === 'number' &&
+                Number.isFinite(p.pregnancy.conceptionTurn)
+                  ? Math.round(p.pregnancy.conceptionTurn)
+                  : undefined,
+              conceptionDay:
+                typeof p.pregnancy.conceptionDay === 'number' &&
+                Number.isFinite(p.pregnancy.conceptionDay)
+                  ? Math.max(1, Math.round(p.pregnancy.conceptionDay))
+                  : undefined,
+              dueDay:
+                typeof p.pregnancy.dueDay === 'number' && Number.isFinite(p.pregnancy.dueDay)
+                  ? Math.max(1, Math.round(p.pregnancy.dueDay))
+                  : undefined,
+              partnerId: typeof p.pregnancy.partnerId === 'string' ? p.pregnancy.partnerId : undefined,
+              partnerName:
+                typeof p.pregnancy.partnerName === 'string' ? p.pregnancy.partnerName : undefined,
+              note: typeof p.pregnancy.note === 'string' ? p.pregnancy.note : undefined,
+            } satisfies PregnancyStatus)
+          : undefined,
+        maritalStatus: sanitizeMaritalStatus(p.maritalStatus),
+        libidoLevel:
+          typeof p.libidoLevel === 'number' && Number.isFinite(p.libidoLevel)
+            ? Math.min(100, Math.max(0, Math.round(p.libidoLevel)))
+            : undefined,
+        fetishes: Array.isArray(p.fetishes)
+          ? p.fetishes.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+          : undefined,
+        bodySensitivity: sanitizeBodySensitivity(p.bodySensitivity),
         relations: Array.isArray(p.relations)
           ? (p.relations as CharacterProfile['relations'])
           : undefined,
@@ -1495,6 +1639,7 @@ function applySingleOperation(
         if (typeof t.slowTravel === 'boolean') nextToggles.slowTravel = t.slowTravel;
         if (typeof t.scarceResources === 'boolean') nextToggles.scarceResources = t.scarceResources;
         if (typeof t.dynamicFactions === 'boolean') nextToggles.dynamicFactions = t.dynamicFactions;
+        if (typeof t.dynamicReputation === 'boolean') nextToggles.dynamicReputation = t.dynamicReputation;
       }
       const prevAdult = cur.adultContent ?? { enabled: false, frequency: 0 };
       const nextAdult = isRecord(p.adultContent)
@@ -1605,6 +1750,12 @@ function applySingleOperation(
         adultContent: nextAdult,
         loveAtFirstSight: nextLove,
         worldRevolvesAroundYou: nextWorldRevolves,
+        realismSettings: isRecord(p.realismSettings)
+          ? sanitizeWorldRealism({
+              ...sanitizeWorldRealism(cur.realismSettings),
+              ...p.realismSettings,
+            })
+          : cur.realismSettings,
       };
       return {
         next: { ...campaign, modules: nextModules },
@@ -1876,17 +2027,400 @@ function applySingleOperation(
         after: `романтика: ${next.level}`,
       };
     }
+
+    case 'rumor.upsert': {
+      const list = campaign.rumors ?? [];
+      const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : op.target;
+      const existing = list.find(
+        (r) => r.id === op.target || r.title.toLowerCase() === title.toLowerCase(),
+      );
+      const nextRumor: RumorRecord = {
+        id: existing?.id ?? makeId('rum'),
+        title,
+        content: typeof p.content === 'string' ? p.content : existing?.content ?? '',
+        zoneOrFaction:
+          typeof p.zoneOrFaction === 'string' && p.zoneOrFaction.trim()
+            ? p.zoneOrFaction.trim()
+            : existing?.zoneOrFaction ?? 'Общая молва',
+        locationId:
+          typeof p.locationId === 'string'
+            ? p.locationId
+            : existing?.locationId ?? campaign.currentLocationId,
+        knownLocationIds: Array.isArray(p.knownLocationIds)
+          ? p.knownLocationIds.filter((id): id is string => typeof id === 'string')
+          : existing?.knownLocationIds ?? [campaign.currentLocationId],
+        witnesses: Array.isArray(p.witnesses)
+          ? p.witnesses.filter((w): w is string => typeof w === 'string')
+          : existing?.witnesses ?? [],
+        reliability:
+          p.reliability !== undefined
+            ? sanitizeRumorReliability(p.reliability)
+            : existing?.reliability ?? 'medium',
+        isHidden: typeof p.isHidden === 'boolean' ? p.isHidden : existing?.isHidden ?? false,
+        sourceTurn:
+          typeof p.sourceTurn === 'number' && Number.isFinite(p.sourceTurn)
+            ? Math.round(p.sourceTurn)
+            : existing?.sourceTurn ?? campaign.turnCount,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = existing
+        ? list.map((r) => (r.id === existing.id ? nextRumor : r))
+        : [nextRumor, ...list];
+      const mask = Boolean(campaign.modules.ironMan && nextRumor.isHidden);
+      return {
+        next: { ...campaign, rumors: nextList },
+        before: existing
+          ? mask
+            ? 'скрытый слух (обновление)'
+            : `слух «${existing.title}» (${existing.reliability})`
+          : 'отсутствовал',
+        after: mask
+          ? 'скрытый слух зафиксирован'
+          : `слух «${nextRumor.title}» (${nextRumor.reliability})`,
+      };
+    }
+
+    case 'rumor.delete': {
+      const list = campaign.rumors ?? [];
+      const existing = list.find(
+        (r) => r.id === op.target || r.title.toLowerCase() === op.target.toLowerCase(),
+      );
+      if (!existing) {
+        return { next: campaign, before: 'не найден', after: 'без изменений' };
+      }
+      const mask = Boolean(campaign.modules.ironMan && existing.isHidden);
+      return {
+        next: { ...campaign, rumors: list.filter((r) => r.id !== existing.id) },
+        before: mask ? 'скрытый слух' : `слух «${existing.title}»`,
+        after: 'удалён',
+      };
+    }
+
+    case 'dilemma.upsert': {
+      const list = campaign.dilemmas ?? [];
+      const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : op.target;
+      const existing = list.find(
+        (d) => d.id === op.target || d.title.toLowerCase() === title.toLowerCase(),
+      );
+      const validDir = (v: unknown): MoralDilemmaDirectionType | undefined =>
+        v === 'self_sacrifice' || v === 'shift_cost' || v === 'refuse' || v === 'risk_bypass'
+          ? v
+          : undefined;
+      const validCat = (v: unknown): MoralDilemmaConsequence['category'] =>
+        v === 'freedom' ||
+        v === 'status' ||
+        v === 'resource' ||
+        v === 'relation' ||
+        v === 'safety' ||
+        v === 'reputation'
+          ? v
+          : 'other';
+      const consequences: MoralDilemmaConsequence[] = Array.isArray(p.consequences)
+        ? p.consequences
+            .filter(isRecord)
+            .map((c, cIdx) => ({
+              id: typeof c.id === 'string' && c.id.trim() ? c.id.trim() : makeId(`dcons_${cIdx}`),
+              label: typeof c.label === 'string' && c.label.trim() ? c.label.trim() : 'Последствие',
+              category: validCat(c.category),
+              detail: typeof c.detail === 'string' ? c.detail : '',
+              active: typeof c.active === 'boolean' ? c.active : true,
+              rolledBack: typeof c.rolledBack === 'boolean' ? c.rolledBack : undefined,
+            }))
+        : existing?.consequences ?? [];
+      const nextStatus: MoralDilemmaRecord['status'] =
+        p.status === 'open' || p.status === 'resolved' || p.status === 'rolled_back'
+          ? p.status
+          : existing?.status ?? 'open';
+      const nextDilemma: MoralDilemmaRecord = {
+        id: existing?.id ?? makeId('dil'),
+        title,
+        promptSummary:
+          typeof p.promptSummary === 'string'
+            ? p.promptSummary
+            : typeof p.summary === 'string'
+              ? p.summary
+              : existing?.promptSummary ?? '',
+        chosenDirection: validDir(p.chosenDirection) ?? existing?.chosenDirection,
+        chosenDirectionLabel:
+          typeof p.chosenDirectionLabel === 'string'
+            ? p.chosenDirectionLabel
+            : existing?.chosenDirectionLabel,
+        status: nextStatus,
+        turnNumber:
+          typeof p.turnNumber === 'number' && Number.isFinite(p.turnNumber)
+            ? Math.round(p.turnNumber)
+            : existing?.turnNumber ?? campaign.turnCount,
+        consequences,
+        isHidden: typeof p.isHidden === 'boolean' ? p.isHidden : existing?.isHidden ?? false,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = existing
+        ? list.map((d) => (d.id === existing.id ? nextDilemma : d))
+        : [nextDilemma, ...list];
+      // Update lastHardChoiceTurn cooldown marker when a new dilemma is recorded
+      const nextModules = !existing && campaign.modules.realismSettings
+        ? {
+            ...campaign.modules,
+            realismSettings: {
+              ...sanitizeWorldRealism(campaign.modules.realismSettings),
+              lastHardChoiceTurn: nextDilemma.turnNumber,
+            },
+          }
+        : campaign.modules;
+      const mask = Boolean(campaign.modules.ironMan && nextDilemma.isHidden);
+      return {
+        next: { ...campaign, dilemmas: nextList, modules: nextModules },
+        before: existing
+          ? mask
+            ? 'скрытая дилемма'
+            : `дилемма «${existing.title}» (${existing.status})`
+          : 'отсутствовала',
+        after: mask
+          ? 'скрытая дилемма зафиксирована'
+          : `дилемма «${nextDilemma.title}» (${nextDilemma.status})`,
+      };
+    }
+
+    case 'dilemma.delete': {
+      const list = campaign.dilemmas ?? [];
+      const existing = list.find(
+        (d) => d.id === op.target || d.title.toLowerCase() === op.target.toLowerCase(),
+      );
+      if (!existing) {
+        return { next: campaign, before: 'не найдена', after: 'без изменений' };
+      }
+      return {
+        next: { ...campaign, dilemmas: list.filter((d) => d.id !== existing.id) },
+        before: `дилемма «${existing.title}»`,
+        after: 'удалена',
+      };
+    }
   }
+}
+
+const CHAR_LOCK_LABELS: Record<string, string> = {
+  libidoLevel: 'Потребность в сексе (NPC)',
+  maritalStatus: 'Семейное положение',
+  relations: 'Связи / isSecret',
+  bodySensitivity: 'Чувствительность тела',
+  fetishes: 'Фетиши / вкусы',
+};
+
+const MODULE_LOCK_LABELS: Record<string, string> = {
+  'modules.difficulty': 'Сложность',
+  'modules.lifestyleEnabled': 'Быт',
+  'modules.relayEnabled': 'Эстафета',
+  'modules.mercyEnabled': 'Пощада',
+  'modules.realismSettings': 'Настройки реализма 18+',
+  'modules.worldRuleToggles.dynamicReputation': 'Динамическая репутация',
+  'modules.worldRuleToggles.antiMetagame': 'Анти-метагейминг',
+  'modules.worldRuleToggles.dynamicFactions': 'Динамические фракции',
+  'modules.worldRuleToggles.gachaSystem': 'Гача',
+};
+
+function shortValSummary(val: unknown): string {
+  if (val === undefined) return 'не задано';
+  if (typeof val === 'boolean') return val ? 'вкл' : 'выкл';
+  if (typeof val === 'number' || typeof val === 'string') return String(val).slice(0, 80);
+  if (Array.isArray(val)) return `список (${val.length})`;
+  return safeStringify(val).slice(0, 100);
+}
+
+function splitLockedOperation(
+  campaign: Campaign,
+  op: GmOperation,
+  source: 'turn' | 'gm-chat',
+  now: string,
+): { allowedOp: GmOperation | null; conflicts: ManualOverrideConflict[] } {
+  const conflicts: ManualOverrideConflict[] = [];
+  const campLocks = campaign.manualOverrides ?? {};
+
+  if (op.type === 'character.upsert') {
+    const existing = findCharacter(campaign.characters, op.target);
+    const charLocks = existing?.manualOverrides;
+    if (existing && charLocks) {
+      const remainingPayload: Record<string, unknown> = { ...op.payload };
+      for (const [fieldKey, label] of Object.entries(CHAR_LOCK_LABELS)) {
+        const hasIncoming =
+          fieldKey === 'libidoLevel'
+            ? remainingPayload.libidoLevel !== undefined || remainingPayload.sexDrive !== undefined
+            : remainingPayload[fieldKey] !== undefined;
+        if (!charLocks[fieldKey] || !hasIncoming) continue;
+        const incomingVal =
+          fieldKey === 'libidoLevel'
+            ? remainingPayload.libidoLevel ?? remainingPayload.sexDrive
+            : remainingPayload[fieldKey];
+        const currentVal = (existing as unknown as Record<string, unknown>)[fieldKey];
+        const proposedOp: GmOperation = {
+          id: makeId('op_ov'),
+          type: 'character.upsert',
+          target: existing.id,
+          summary: `${op.summary} (${label})`,
+          critical: false,
+          payload:
+            fieldKey === 'libidoLevel'
+              ? { libidoLevel: incomingVal }
+              : { [fieldKey]: incomingVal },
+        };
+        conflicts.push({
+          id: makeId('ovc'),
+          timestamp: now,
+          source,
+          turnNumber: campaign.turnCount,
+          entityType: 'character',
+          entityId: existing.id,
+          entityLabel: existing.name,
+          fieldKey,
+          fieldLabel: label,
+          currentValueSummary: shortValSummary(currentVal),
+          proposedValueSummary: shortValSummary(incomingVal),
+          proposedOperation: proposedOp,
+        });
+        delete remainingPayload[fieldKey];
+        if (fieldKey === 'libidoLevel') delete remainingPayload.sexDrive;
+      }
+      if (Object.keys(remainingPayload).length === 0) {
+        return { allowedOp: null, conflicts };
+      }
+      return { allowedOp: { ...op, payload: remainingPayload }, conflicts };
+    }
+  }
+
+  if (op.type === 'module.update') {
+    const remainingPayload: Record<string, unknown> = { ...op.payload };
+    const topChecks: [string, string, unknown][] = [
+      ['difficulty', 'modules.difficulty', campaign.modules.difficulty],
+      ['lifestyleEnabled', 'modules.lifestyleEnabled', campaign.modules.lifestyleEnabled],
+      ['relayEnabled', 'modules.relayEnabled', campaign.modules.relayEnabled],
+      ['mercyEnabled', 'modules.mercyEnabled', campaign.modules.mercyEnabled],
+      ['realismSettings', 'modules.realismSettings', campaign.modules.realismSettings],
+    ];
+    for (const [pKey, lockKey, curVal] of topChecks) {
+      if (!campLocks[lockKey] || remainingPayload[pKey] === undefined) continue;
+      conflicts.push({
+        id: makeId('ovc'),
+        timestamp: now,
+        source,
+        turnNumber: campaign.turnCount,
+        entityType: 'campaign',
+        entityId: 'modules',
+        entityLabel: 'Модули мира',
+        fieldKey: lockKey,
+        fieldLabel: MODULE_LOCK_LABELS[lockKey] ?? lockKey,
+        currentValueSummary: shortValSummary(curVal),
+        proposedValueSummary: shortValSummary(remainingPayload[pKey]),
+        proposedOperation: {
+          id: makeId('op_ov'),
+          type: 'module.update',
+          target: 'modules',
+          summary: `${op.summary} (${MODULE_LOCK_LABELS[lockKey] ?? pKey})`,
+          critical: false,
+          payload: { [pKey]: remainingPayload[pKey] },
+        },
+      });
+      delete remainingPayload[pKey];
+    }
+    if (isRecord(remainingPayload.worldRuleToggles)) {
+      const nextToggles: Record<string, unknown> = { ...remainingPayload.worldRuleToggles };
+      for (const toggleKey of ['dynamicReputation', 'antiMetagame', 'dynamicFactions', 'gachaSystem'] as const) {
+        const lockKey = `modules.worldRuleToggles.${toggleKey}`;
+        if (!campLocks[lockKey] || nextToggles[toggleKey] === undefined) continue;
+        conflicts.push({
+          id: makeId('ovc'),
+          timestamp: now,
+          source,
+          turnNumber: campaign.turnCount,
+          entityType: 'campaign',
+          entityId: 'modules',
+          entityLabel: 'Правила мира',
+          fieldKey: lockKey,
+          fieldLabel: MODULE_LOCK_LABELS[lockKey] ?? lockKey,
+          currentValueSummary: shortValSummary(campaign.modules.worldRuleToggles[toggleKey]),
+          proposedValueSummary: shortValSummary(nextToggles[toggleKey]),
+          proposedOperation: {
+            id: makeId('op_ov'),
+            type: 'module.update',
+            target: 'modules',
+            summary: `${op.summary} (${MODULE_LOCK_LABELS[lockKey] ?? toggleKey})`,
+            critical: false,
+            payload: { worldRuleToggles: { [toggleKey]: nextToggles[toggleKey] } },
+          },
+        });
+        delete nextToggles[toggleKey];
+      }
+      if (Object.keys(nextToggles).length === 0) {
+        delete remainingPayload.worldRuleToggles;
+      } else {
+        remainingPayload.worldRuleToggles = nextToggles;
+      }
+    }
+    if (Object.keys(remainingPayload).length === 0) {
+      return { allowedOp: null, conflicts };
+    }
+    return { allowedOp: { ...op, payload: remainingPayload }, conflicts };
+  }
+
+  if (op.type === 'rumor.upsert' || op.type === 'rumor.delete') {
+    const existing = (campaign.rumors ?? []).find(
+      (r) => r.id === op.target || r.title.toLowerCase() === op.target.toLowerCase(),
+    );
+    const lockKey = existing ? `rumors.${existing.id}` : `rumors.${op.target}`;
+    if (existing && campLocks[lockKey]) {
+      conflicts.push({
+        id: makeId('ovc'),
+        timestamp: now,
+        source,
+        turnNumber: campaign.turnCount,
+        entityType: 'rumor',
+        entityId: existing.id,
+        entityLabel: existing.title,
+        fieldKey: lockKey,
+        fieldLabel: 'Слух / репутация',
+        currentValueSummary: `${existing.title} (${existing.reliability})`,
+        proposedValueSummary: op.type === 'rumor.delete' ? 'удаление' : op.summary,
+        proposedOperation: op,
+      });
+      return { allowedOp: null, conflicts };
+    }
+  }
+
+  if (op.type === 'dilemma.upsert' || op.type === 'dilemma.delete') {
+    const existing = (campaign.dilemmas ?? []).find(
+      (d) => d.id === op.target || d.title.toLowerCase() === op.target.toLowerCase(),
+    );
+    const lockKey = existing ? `dilemmas.${existing.id}` : `dilemmas.${op.target}`;
+    if (existing && campLocks[lockKey]) {
+      conflicts.push({
+        id: makeId('ovc'),
+        timestamp: now,
+        source,
+        turnNumber: campaign.turnCount,
+        entityType: 'dilemma',
+        entityId: existing.id,
+        entityLabel: existing.title,
+        fieldKey: lockKey,
+        fieldLabel: 'Моральная дилемма',
+        currentValueSummary: `${existing.title} (${existing.status})`,
+        proposedValueSummary: op.type === 'dilemma.delete' ? 'удаление' : op.summary,
+        proposedOperation: op,
+      });
+      return { allowedOp: null, conflicts };
+    }
+  }
+
+  return { allowedOp: op, conflicts };
 }
 
 export function applyGmOperations(
   campaign: Campaign,
   operations: GmOperation[],
   source: 'turn' | 'gm-chat',
+  options?: { bypassManualOverrides?: boolean },
 ): {
   updated: Campaign;
   auditEntries: GmAuditEntry[];
   snapshot: GmMutationSnapshot;
+  conflicts: ManualOverrideConflict[];
 } {
   const now = new Date().toISOString();
   const agent = source === 'gm-chat' ? 'gm-chat' : 'narrator';
@@ -1901,38 +2435,132 @@ export function applyGmOperations(
 
   let current = campaign;
   const auditEntries: GmAuditEntry[] = [];
+  const newConflicts: ManualOverrideConflict[] = [];
 
   for (const op of operations) {
     const preOpSnapshot = buildSnapshotPayload(current);
-    const result = applySingleOperation(current, op);
+    const split = options?.bypassManualOverrides
+      ? { allowedOp: op, conflicts: [] as ManualOverrideConflict[] }
+      : splitLockedOperation(current, op, source, now);
+
+    if (split.conflicts.length > 0) {
+      newConflicts.push(...split.conflicts);
+      for (const c of split.conflicts) {
+        auditEntries.push({
+          id: makeId('aud'),
+          timestamp: now,
+          source,
+          turnNumber: campaign.turnCount,
+          type: op.type,
+          target: c.entityLabel,
+          summary: `Конфликт с ручной правкой ГМ: ${c.fieldLabel}`,
+          before: c.currentValueSummary,
+          after: `заблокировано (предложение ИИ: ${c.proposedValueSummary})`,
+          status: 'pending',
+          path: buildOperationPath(op),
+          agent,
+          reason: 'Поле защищено замком manualOverride',
+        });
+      }
+    }
+
+    if (!split.allowedOp) continue;
+    const effectiveOp = split.allowedOp;
+    const result = applySingleOperation(current, effectiveOp);
     current = result.next;
+    const hasSecretRelationPayload =
+      effectiveOp.type === 'character.upsert' &&
+      Array.isArray(effectiveOp.payload.relations) &&
+      effectiveOp.payload.relations.some((r) => isRecord(r) && r.isSecret === true);
+    const isHiddenRumorOp =
+      (effectiveOp.type === 'rumor.upsert' || effectiveOp.type === 'rumor.delete') &&
+      effectiveOp.payload.isHidden === true;
+    const redactForIronMan = Boolean(
+      current.modules.ironMan && (hasSecretRelationPayload || isHiddenRumorOp),
+    );
     auditEntries.push({
       id: makeId('aud'),
       timestamp: now,
       source,
       turnNumber: campaign.turnCount,
-      type: op.type,
-      target: op.target,
-      summary: op.summary,
-      before: result.before,
-      after: result.after,
+      type: effectiveOp.type,
+      target: redactForIronMan ? 'hidden' : effectiveOp.target,
+      summary: redactForIronMan ? 'Скрытая запись мира (Iron Man)' : effectiveOp.summary,
+      before: redactForIronMan ? 'скрыто' : result.before,
+      after: redactForIronMan ? 'скрыто' : result.after,
       status: 'applied',
-      path: buildOperationPath(op),
+      path: buildOperationPath(effectiveOp),
       agent,
-      reason: typeof op.payload.reason === 'string' && op.payload.reason.trim() ? op.payload.reason.trim() : op.summary,
+      reason: redactForIronMan
+        ? 'Скрытая операция'
+        : typeof effectiveOp.payload.reason === 'string' && effectiveOp.payload.reason.trim()
+          ? effectiveOp.payload.reason.trim()
+          : effectiveOp.summary,
       snapshotJson: preOpSnapshot,
     });
   }
 
+  const mergedConflicts = [...newConflicts, ...(current.manualOverrideConflicts ?? [])].slice(0, 40);
+
   return {
     updated: {
       ...current,
+      manualOverrideConflicts: mergedConflicts,
       gmLastSnapshot: snapshot,
       gmAuditLog: trimAuditSnapshots([...auditEntries, ...(current.gmAuditLog ?? [])]),
     },
     auditEntries,
     snapshot,
+    conflicts: newConflicts,
   };
+}
+
+export function resolveManualOverrideConflictKeepMine(
+  campaign: Campaign,
+  conflictId: string,
+): Campaign {
+  const conflict = (campaign.manualOverrideConflicts ?? []).find((c) => c.id === conflictId);
+  if (!conflict) return campaign;
+  return {
+    ...campaign,
+    manualOverrideConflicts: (campaign.manualOverrideConflicts ?? []).filter((c) => c.id !== conflictId),
+    gmAuditLog: trimAuditSnapshots([
+      {
+        id: makeId('aud'),
+        timestamp: new Date().toISOString(),
+        source: conflict.source,
+        turnNumber: campaign.turnCount,
+        type: conflict.proposedOperation.type,
+        target: conflict.entityLabel,
+        summary: `Оставлена ручная правка ГМ: ${conflict.fieldLabel}`,
+        before: conflict.currentValueSummary,
+        after: conflict.currentValueSummary,
+        status: 'rejected',
+        agent: 'manual-gm',
+        reason: 'Решение ГМ: Оставить моё',
+      },
+      ...(campaign.gmAuditLog ?? []),
+    ]),
+  };
+}
+
+export function resolveManualOverrideConflictAcceptAi(
+  campaign: Campaign,
+  conflictId: string,
+): Campaign {
+  const conflict = (campaign.manualOverrideConflicts ?? []).find((c) => c.id === conflictId);
+  if (!conflict) return campaign;
+  const withoutConflict: Campaign = {
+    ...campaign,
+    manualOverrideConflicts: (campaign.manualOverrideConflicts ?? []).filter((c) => c.id !== conflictId),
+  };
+  const applied = applyGmOperations(
+    withoutConflict,
+    [conflict.proposedOperation],
+    conflict.source,
+    { bypassManualOverrides: true },
+  );
+  return applied.updated;
 }
 
 export function processGmOperationsPacket(
@@ -1984,8 +2612,11 @@ export function processGmOperationsPacket(
   }
 
   let nextCampaign: Campaign = campaign;
+  let overrideConflictCount = 0;
   if (toApply.length > 0) {
-    nextCampaign = applyGmOperations(nextCampaign, toApply, source).updated;
+    const applied = applyGmOperations(nextCampaign, toApply, source);
+    nextCampaign = applied.updated;
+    overrideConflictCount = applied.conflicts.length;
   }
 
   const pendingAudit: GmAuditEntry[] = toQueue.map((op) => ({
@@ -2041,6 +2672,7 @@ export function processGmOperationsPacket(
 
   const parts: string[] = [];
   if (toApply.length > 0) parts.push(`применено правок: ${toApply.length}`);
+  if (overrideConflictCount > 0) parts.push(`конфликт с ручной правкой ГМ: ${overrideConflictCount}`);
   if (toQueue.length > 0) parts.push(`ожидает подтверждения: ${toQueue.length}`);
   if (rejected.length > 0) parts.push(`отклонено: ${rejected.length}`);
 

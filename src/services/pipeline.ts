@@ -4,7 +4,9 @@ import type {
   Campaign,
   CharacterProfile,
   CompressionLevel,
+  CustomWorldParamEntry,
   DiceRollRecord,
+  EquipmentItem,
   EquipmentSlotKey,
   GameDifficulty,
   GmOperation,
@@ -12,10 +14,12 @@ import type {
   OffscreenEvent,
   PipelineStepTrace,
   ReadingSettings,
+  ResourceState,
   TurnEntry,
   TurnSnapshot,
   TurnStageUpdate,
   WorldSchema,
+  WorldTechniqueDef,
   WoundStage,
 } from '../types/index.ts';
 import { WORLD_IMAGES } from '../data/worlds.ts';
@@ -38,11 +42,21 @@ import {
   getEffectiveMercyChance,
 } from './gameRules.ts';
 import {
+  INTIMACY_SCENE_RE,
   buildWorldFocusPrompt,
+  buildWorldRealismPrompt,
   evaluateAdultContentPrompt,
+  evaluateLibidoDeltaForTurn,
   evaluateLoveAtFirstSight,
+  formatNpcGeneratorRealismPrompt,
+  getWorldRealism,
+  sanitizeWorldRealism,
   selectPrioritizedMemories,
 } from './worldSwitches.ts';
+import {
+  buildGmContext,
+  evaluatePregnancyIntimacyConsequences,
+} from './rumors.ts';
 import { sendWithFallback } from './llm/client.ts';
 import { parseNarratorOutput } from './llm/safeJson.ts';
 import type { LlmMessage } from './llm/types.ts';
@@ -112,6 +126,8 @@ function buildSystemPrompt(
   campaign: Campaign,
   reading: ReadingSettings,
   loveHint?: string,
+  nextTurnNumber?: number,
+  pregnancyIntimacyHint?: string,
 ): string {
   const hero = getHero(campaign);
   const present = campaign.characters
@@ -160,6 +176,14 @@ function buildSystemPrompt(
   const activeWorldRules = formatActiveWorldRulesPrompt(campaign.modules.worldRuleToggles);
   const adultEval = evaluateAdultContentPrompt(campaign.modules);
   const focusEval = buildWorldFocusPrompt(campaign, hero);
+  const sceneNpcsForPrompt = campaign.characters.filter((c) => c.alive && c.inScene && !c.isPlayer);
+  const realismEval = buildWorldRealismPrompt(
+    campaign,
+    hero,
+    sceneNpcsForPrompt,
+    nextTurnNumber ?? campaign.turnCount + 1,
+  );
+  const gmContext = buildGmContext(campaign, nextTurnNumber ?? campaign.turnCount + 1);
   const romancePref = campaign.romancePreferences;
   const romancePrefNote = romancePref
     ? `Предпочтения романтики: ${romancePref.level}${romancePref.boundaries ? `, границы: ${romancePref.boundaries}` : ''}${romancePref.tropes?.length ? `, тропы: ${romancePref.tropes.join(', ')}` : ''}.`
@@ -186,6 +210,9 @@ function buildSystemPrompt(
     romanceNote,
     adultEval.promptInstruction,
     focusEval.promptInstruction,
+    realismEval.promptInstruction,
+    gmContext.promptBlock,
+    pregnancyIntimacyHint ?? '',
     loveHint ?? '',
     romancePrefNote,
     narratorInstructions,
@@ -384,6 +411,24 @@ export async function runGameTurnPipeline(
       : { triggered: false, detail: 'Любовь с первого взгляда: пропущено (OOC)', gmOperations: [] as GmOperation[] };
   const adultStatus = evaluateAdultContentPrompt(campaign.modules).statusText;
   const focusStatus = buildWorldFocusPrompt(campaign, hero).statusText;
+  const realismEvalStage = buildWorldRealismPrompt(campaign, hero, sceneNpcs, nextPlayerTurnNumber);
+  const realismStatus = realismEvalStage.statusText;
+  const pregIntimacyEval =
+    mode !== 'ooc'
+      ? evaluatePregnancyIntimacyConsequences(
+          campaign,
+          campaign.characters.filter((c) => c.alive && c.inScene),
+          inputText,
+          nextPlayerTurnNumber,
+        )
+      : {
+          active: false,
+          fatiguePenalty: 0,
+          complicationRisk: 'none' as const,
+          partnerReactionHint: '',
+          promptInstruction: '',
+          suggestedOperations: [] as GmOperation[],
+        };
 
   const sceneSubtitle = presentNames || hero?.name || 'Герой';
   onStage?.({
@@ -405,7 +450,7 @@ export async function runGameTurnPipeline(
       id: makeId('st'),
       phase: 'pre',
       label: '2. Определяем, кто в сцене',
-      detail: `${sceneSubtitle} · ${focusStatus} · ${loveEval.detail}`,
+      detail: `${sceneSubtitle} · ${focusStatus} · ${realismStatus} · ${loveEval.detail}`,
       durationMs: Math.max(24, Date.now() - sceneStart),
       status: loveEval.triggered ? 'warn' : 'done',
     },
@@ -468,11 +513,16 @@ export async function runGameTurnPipeline(
       subtitle: judgeSubtitle,
       roll: resolvedRoll,
     });
+    const isSocialAction = /убед|уговор|флирт|очар|соблазн|говор|прош|торг|диплом|знаком|комплим/i.test(inputText);
+    const socialBonusNote =
+      isSocialAction && realismEvalStage.heroSocialBonusMid > 0
+        ? ` · учёт внешности (+${realismEvalStage.heroSocialBonusMid}% к впечатлению)`
+        : '';
     trace.push({
       id: makeId('st'),
       phase: 'pre',
       label: '3. Судья проверяет действие',
-      detail: judgeSubtitle,
+      detail: `${judgeSubtitle}${socialBonusNote}`,
       durationMs: Math.max(40, Date.now() - judgeStart),
       status: hero?.wound === 'severe' || resolvedRoll?.success === false ? 'warn' : 'done',
     });
@@ -556,7 +606,16 @@ export async function runGameTurnPipeline(
           : '';
 
     const history: LlmMessage[] = [
-      { role: 'system', content: buildSystemPrompt(campaign, readingSettings, loveEval.narratorHint) },
+      {
+        role: 'system',
+        content: buildSystemPrompt(
+          campaign,
+          readingSettings,
+          loveEval.narratorHint,
+          nextPlayerTurnNumber,
+          pregIntimacyEval.promptInstruction,
+        ),
+      },
       ...campaign.turns.slice(-6).map((t) => ({
         role: (t.mode === 'narrator' ? 'assistant' : 'user') as 'assistant' | 'user',
         content: t.text,
@@ -808,6 +867,66 @@ export async function runGameTurnPipeline(
   if (loveEval.triggered && loveEval.gmOperations.length > 0) {
     autoConsequenceOps.push(...loveEval.gmOperations);
     appliedDeltas.push(`Любовь с первого взгляда: ${loveEval.targetNpc?.name ?? 'NPC'}`);
+  }
+  if (pregIntimacyEval.active && pregIntimacyEval.suggestedOperations.length > 0) {
+    autoConsequenceOps.push(...pregIntimacyEval.suggestedOperations);
+    appliedDeltas.push(
+      `Беременность (близость): риск ${pregIntimacyEval.complicationRisk}, выносл. ${pregIntimacyEval.fatiguePenalty}`,
+    );
+  }
+  if (mode !== 'ooc') {
+    const realismForLibido = getWorldRealism(campaign.modules);
+    if (realismForLibido.libidoEnabled) {
+      const loweredInput = inputText.toLowerCase();
+      const intimacyTriggered = INTIMACY_SCENE_RE.test(inputText);
+      const isCombatTurn =
+        mode === 'action' &&
+        /атак|удар|бой|схват|выстрел|клинок|защит|уклон|сраж|враг|монстр/i.test(inputText);
+      const isDayAdvance = nextDay > campaign.calendar.day;
+      const inSceneNpcList = campaign.characters.filter((c) => c.alive && !c.isPlayer && c.inScene);
+      const explicitlyNamedInScene = intimacyTriggered
+        ? inSceneNpcList.filter((npc) => {
+            const first = npc.name.split(/\s+/)[0]?.toLowerCase() ?? '';
+            return first.length >= 2 && loweredInput.includes(first);
+          })
+        : [];
+      const intimacyParticipantIds = new Set<string>(
+        intimacyTriggered
+          ? (explicitlyNamedInScene.length > 0 ? explicitlyNamedInScene : inSceneNpcList).map(
+              (n) => n.id,
+            )
+          : [],
+      );
+
+      for (const npc of campaign.characters) {
+        if (!npc.alive || npc.isPlayer) continue;
+        const participatedInIntimacy = intimacyParticipantIds.has(npc.id);
+        const libidoEval = evaluateLibidoDeltaForTurn(npc, realismForLibido, inputText, {
+          isCombat: isCombatTurn,
+          isDayAdvance,
+          participatedInIntimacy,
+        });
+        if (libidoEval) {
+          const boostLabel =
+            libidoEval.relationshipTier === 'married'
+              ? ' (брак)'
+              : libidoEval.relationshipTier === 'in_relationship'
+                ? ' (отношения)'
+                : '';
+          autoConsequenceOps.push({
+            id: makeId('op_libido'),
+            type: 'character.upsert',
+            target: npc.id,
+            summary: `Потребность ${npc.name}${boostLabel}: ${libidoEval.delta > 0 ? `+${libidoEval.delta}` : libidoEval.delta}% → ${libidoEval.nextLevel}%`,
+            critical: false,
+            payload: { libidoLevel: libidoEval.nextLevel },
+          });
+          appliedDeltas.push(
+            `потребность ${npc.name}: ${libidoEval.nextLevel}% (${libidoEval.delta > 0 ? `+${libidoEval.delta}` : libidoEval.delta})`,
+          );
+        }
+      }
+    }
   }
 
   const nextNarratorTurnNumber = nextPlayerTurnNumber + 1;
@@ -1222,7 +1341,14 @@ export async function runGmChatReply(
             `Ты — Ведущий вне сцены для кампании «${campaign.title}» с доступом к игровому состоянию через операции.`,
             evaluateAdultContentPrompt(campaign.modules).promptInstruction,
             buildWorldFocusPrompt(campaign, getHero(campaign)).promptInstruction,
-            'Отвечай лаконично по-русски. Если игрок просит изменить персонажей, память, лор, задания, фракции, календарь, карту или модули мира — верни JSON {"reply": "ответ игроку", "gmOperations": [...]}.',
+            buildWorldRealismPrompt(
+              campaign,
+              getHero(campaign),
+              campaign.characters.filter((c) => c.alive && c.inScene && !c.isPlayer),
+              campaign.turnCount + 1,
+            ).promptInstruction,
+            buildGmContext(campaign, campaign.turnCount + 1).promptBlock,
+            'Отвечай лаконично по-русски. Если игрок просит изменить персонажей, память, лор, задания, фракции, слухи, календарь, карту или модули мира — верни JSON {"reply": "ответ игроку", "gmOperations": [...]}.',
             GM_OPERATIONS_PROMPT_SPEC,
           ].join('\n\n'),
         },
@@ -1434,12 +1560,18 @@ export interface BuilderDraft {
   personality: string;
   appearance: string;
   portraitUrl: string;
+  avatarUrl?: string;
   worldParams: Record<string, string>;
+  customWorldParams?: Record<string, CustomWorldParamEntry>;
   stats: Record<string, number>;
   skills: Record<string, number>;
   equipment: Partial<Record<EquipmentSlotKey, string>>;
+  customEquipment?: Partial<Record<EquipmentSlotKey, EquipmentItem>>;
+  customInventory?: EquipmentItem[];
   resources: Record<string, number>;
+  customResources?: ResourceState[];
   selectedTechniqueIds: string[];
+  customTechniques?: WorldTechniqueDef[];
   selectedQuestIds: string[];
   generateOpening: boolean;
   difficulty?: GameDifficulty;
@@ -1465,6 +1597,29 @@ export function createCampaignFromBuilder(
     const found = world.equipmentOptions[slot]?.find((i) => i.id === itemId);
     if (found) eqMap[slot] = found;
   });
+  if (draft.customEquipment) {
+    (Object.keys(draft.customEquipment) as EquipmentSlotKey[]).forEach((slot) => {
+      const customItem = draft.customEquipment?.[slot];
+      if (customItem) eqMap[slot] = customItem;
+    });
+  }
+
+  const allTechniquesPool = [...world.techniques, ...(draft.customTechniques ?? [])];
+  const selectedTechniques = allTechniquesPool.filter((t) =>
+    draft.selectedTechniqueIds.includes(t.id),
+  );
+
+  const heroResources: ResourceState[] =
+    draft.customResources && draft.customResources.length > 0
+      ? draft.customResources.map((r) => ({ ...r }))
+      : world.resources.map((r) => ({
+          key: r.key,
+          name: r.name,
+          unit: r.unit,
+          min: r.min,
+          max: r.max,
+          value: draft.resources[r.key] ?? r.initial,
+        }));
 
   const hero: CharacterProfile = {
     id: makeId('hero'),
@@ -1474,25 +1629,23 @@ export function createCampaignFromBuilder(
     role: 'player',
     inParty: true,
     inScene: true,
-    portraitUrl: draft.portraitUrl || WORLD_IMAGES.protagonist,
+    portraitUrl: draft.avatarUrl || draft.portraitUrl || '',
+    avatarUrl: draft.avatarUrl || undefined,
     bio: draft.bio.trim() || 'История только начинается.',
     personality: draft.personality.trim() || 'Сдержанный и наблюдательный.',
     appearance: draft.appearance.trim() || 'Обычная дорожная одежда, внимательный взгляд.',
     wound: 'healthy',
     worldParams: draft.worldParams,
+    customWorldParams:
+      draft.customWorldParams && Object.keys(draft.customWorldParams).length > 0
+        ? draft.customWorldParams
+        : undefined,
     stats: draft.stats,
     skills: draft.skills,
     equipment: eqMap,
-    inventory: [],
-    resources: world.resources.map((r) => ({
-      key: r.key,
-      name: r.name,
-      unit: r.unit,
-      min: r.min,
-      max: r.max,
-      value: draft.resources[r.key] ?? r.initial,
-    })),
-    techniques: world.techniques.filter((t) => draft.selectedTechniqueIds.includes(t.id)),
+    inventory: draft.customInventory ? draft.customInventory.map((i) => ({ ...i })) : [],
+    resources: heroResources,
+    techniques: selectedTechniques,
     effects: (world.startingEffects ?? []).map((e) => ({ ...e })),
     alive: true,
   };
@@ -1687,6 +1840,7 @@ export function createCampaignFromBuilder(
         slowTravel: dm?.worldRuleToggles?.slowTravel ?? true,
         scarceResources: dm?.worldRuleToggles?.scarceResources ?? false,
         dynamicFactions: dm?.worldRuleToggles?.dynamicFactions ?? true,
+        dynamicReputation: dm?.worldRuleToggles?.dynamicReputation ?? true,
       },
       customPromptNote: customNote,
       adultContent: dm?.adultContent ? { ...dm.adultContent } : { enabled: false, frequency: 0 },
@@ -1702,6 +1856,7 @@ export function createCampaignFromBuilder(
             lastTriggeredTurn: -999,
           },
       worldRevolvesAroundYou: dm?.worldRevolvesAroundYou ?? false,
+      realismSettings: sanitizeWorldRealism(dm?.realismSettings),
     },
   };
 }
@@ -1760,8 +1915,9 @@ export async function generateNpcFromDescription(
         role: 'system',
         content: [
           `Ты помогаешь заполнить карточку NPC для RPG-кампании «${campaign.title}».`,
+          formatNpcGeneratorRealismPrompt(campaign),
           'Верни ТОЛЬКО JSON-объект без пояснений:',
-          '{"name": "Имя Фамилия", "title": "Короткая роль", "bio": "1-2 предложения", "personality": "характер", "appearance": "внешность", "relationship": "Нейтральный (0)", "notes": "заметка ведущему"}',
+          '{"name": "Имя Фамилия", "title": "Короткая роль", "bio": "1-2 предложения", "personality": "характер", "appearance": "внешность", "attractiveness": 50, "opennessStyle": 30, "physique": "телосложение", "relationship": "Нейтральный (0)", "notes": "заметка ведущему"}',
         ].join('\n'),
       },
       { role: 'user', content: `Описание NPC:\n${trimmed}` },
@@ -1791,6 +1947,18 @@ export async function generateNpcFromDescription(
                 typeof rec.appearance === 'string' && rec.appearance.trim()
                   ? rec.appearance.trim()
                   : fallback.appearance,
+              attractiveness:
+                typeof rec.attractiveness === 'number' && Number.isFinite(rec.attractiveness)
+                  ? Math.min(100, Math.max(0, Math.round(rec.attractiveness)))
+                  : undefined,
+              opennessStyle:
+                typeof rec.opennessStyle === 'number' && Number.isFinite(rec.opennessStyle)
+                  ? Math.min(100, Math.max(0, Math.round(rec.opennessStyle)))
+                  : undefined,
+              physique:
+                typeof rec.physique === 'string' && rec.physique.trim()
+                  ? rec.physique.trim()
+                  : undefined,
               relationship:
                 typeof rec.relationship === 'string' && rec.relationship.trim()
                   ? rec.relationship.trim()

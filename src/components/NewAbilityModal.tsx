@@ -2,58 +2,110 @@ import { useMemo, useState } from 'react';
 import { Search, Wand2, X } from 'lucide-react';
 import type {
   AbilityCooldownType,
+  ApiSettings,
+  GmBalanceReview,
   ResourceState,
+  TechniqueType,
   WorldSchema,
   WorldTechniqueDef,
 } from '../types/index.ts';
 import { COOLDOWN_TYPE_LABELS } from '../services/combat.ts';
 import {
+  TECHNIQUE_TYPE_LABELS,
+  reviewCustomEntityWithGm,
+} from '../services/customItemReview.ts';
+import type { CustomParamContext } from '../services/worldParamReview.ts';
+import {
   ABILITY_ICON_OPTIONS,
   AbilityIcon,
   autoPickAbilityIcon,
 } from './shared/AbilityIcons.tsx';
+import { GmReviewControl } from './shared/CustomEntityHelpers.tsx';
 
 interface NewAbilityModalProps {
   world: WorldSchema | undefined;
   resources: ResourceState[];
   existingCategories: string[];
+  initialAbility?: WorldTechniqueDef;
+  apiSettings?: ApiSettings;
+  reviewContext?: CustomParamContext;
   onClose: () => void;
-  onCreate: (ability: WorldTechniqueDef) => void;
+  onCreate: (ability: WorldTechniqueDef, saveToWorldCatalog?: boolean) => void;
+  canSaveToWorldCatalog?: boolean;
 }
 
 const DEFAULT_CATEGORIES = ['Бой', 'Скрытность', 'Переговоры', 'Знания', 'Выживание', 'Особое'];
+
+function splitCost(cost: string | undefined, fallbackRes: string): { amount: string; resource: string } {
+  const trimmed = (cost ?? '').trim();
+  if (!trimmed || trimmed === '0') return { amount: '0', resource: fallbackRes };
+  const match = trimmed.match(/^(\d+(?:[.,]\d+)?)\s*(.*)$/);
+  if (match) {
+    return {
+      amount: match[1] ?? '0',
+      resource: (match[2] ?? '').trim() || fallbackRes,
+    };
+  }
+  return { amount: '1', resource: trimmed };
+}
 
 export function NewAbilityModal({
   world,
   resources,
   existingCategories,
+  initialAbility,
+  apiSettings,
+  reviewContext,
   onClose,
   onCreate,
+  canSaveToWorldCatalog = false,
 }: NewAbilityModalProps) {
+  const isEditing = Boolean(initialAbility);
   const categoryOptions = useMemo(
     () => Array.from(new Set([...DEFAULT_CATEGORIES, ...existingCategories])),
     [existingCategories],
   );
 
-  const [name, setName] = useState('');
-  const [category, setCategory] = useState(categoryOptions[0] ?? 'Особое');
-  const [iconId, setIconId] = useState('sparkles');
+  const fallbackRes = resources[0]?.name ?? world?.resources[0]?.name ?? 'Силы';
+  const initialCost = splitCost(initialAbility?.cost, fallbackRes);
+
+  const [name, setName] = useState(initialAbility?.name ?? '');
+  const [category, setCategory] = useState(initialAbility?.category ?? categoryOptions[0] ?? 'Особое');
+  const [techniqueType, setTechniqueType] = useState<TechniqueType>(
+    initialAbility?.techniqueType ?? (initialAbility?.isAoe ? 'aoe' : 'attack'),
+  );
+  const [tagsText, setTagsText] = useState((initialAbility?.tags ?? []).join(', '));
+  const [damageModifier, setDamageModifier] = useState(initialAbility?.damageModifier ?? '');
+  const [iconId, setIconId] = useState(initialAbility?.icon ?? 'sparkles');
   const [iconSearch, setIconSearch] = useState('');
-  const [judgeEffect, setJudgeEffect] = useState('');
-  const [narratorNote, setNarratorNote] = useState('');
-  const [shortLine, setShortLine] = useState('');
-  const [judgeChooses, setJudgeChooses] = useState(true);
-  const [checkStat, setCheckStat] = useState(world?.stats[0]?.name ?? '');
-  const [checkSkill, setCheckSkill] = useState(world?.skills[0]?.name ?? '');
-  const [costAmount, setCostAmount] = useState('1');
-  const [costResource, setCostResource] = useState(resources[0]?.name ?? world?.resources[0]?.name ?? 'Силы');
-  const [rollBonus, setRollBonus] = useState('');
-  const [sceneBonus, setSceneBonus] = useState('');
-  const [cooldownType, setCooldownType] = useState<AbilityCooldownType>('none');
-  const [cooldownTurns, setCooldownTurns] = useState(2);
-  const [instantEffect, setInstantEffect] = useState(false);
-  const [instantEffectName, setInstantEffectName] = useState('');
-  const [isAoe, setIsAoe] = useState(false);
+  const [judgeEffect, setJudgeEffect] = useState(initialAbility?.judgeEffect ?? '');
+  const [narratorNote, setNarratorNote] = useState(initialAbility?.narratorNote ?? '');
+  const [shortLine, setShortLine] = useState(
+    initialAbility?.shortLine ?? initialAbility?.description ?? '',
+  );
+  const [judgeChooses, setJudgeChooses] = useState(
+    !initialAbility?.checkStat || initialAbility.checkStat === 'Выберет судья',
+  );
+  const [checkStat, setCheckStat] = useState(
+    initialAbility?.checkStat && initialAbility.checkStat !== 'Выберет судья'
+      ? initialAbility.checkStat
+      : world?.stats[0]?.name ?? '',
+  );
+  const [checkSkill, setCheckSkill] = useState(initialAbility?.checkSkill ?? world?.skills[0]?.name ?? '');
+  const [costAmount, setCostAmount] = useState(initialCost.amount);
+  const [costResource, setCostResource] = useState(initialCost.resource);
+  const [rollBonus, setRollBonus] = useState(initialAbility?.rollBonus ?? '');
+  const [sceneBonus, setSceneBonus] = useState(initialAbility?.sceneBonus ?? '');
+  const [cooldownType, setCooldownType] = useState<AbilityCooldownType>(
+    initialAbility?.cooldownType ?? 'none',
+  );
+  const [cooldownTurns, setCooldownTurns] = useState(initialAbility?.cooldownTurns ?? 2);
+  const [instantEffect, setInstantEffect] = useState(Boolean(initialAbility?.instantEffect));
+  const [instantEffectName, setInstantEffectName] = useState(initialAbility?.instantEffectName ?? '');
+  const [isAoe, setIsAoe] = useState(Boolean(initialAbility?.isAoe || initialAbility?.techniqueType === 'aoe'));
+  const [saveToCatalog, setSaveToCatalog] = useState(false);
+  const [gmReview, setGmReview] = useState<GmBalanceReview | undefined>(initialAbility?.gmReview);
+  const [reviewing, setReviewing] = useState(false);
   const [error, setError] = useState('');
 
   const filteredIcons = useMemo(() => {
@@ -65,14 +117,69 @@ export function NewAbilityModal({
   }, [iconSearch]);
 
   const handleAutoPickIcon = () => {
-    const picked = autoPickAbilityIcon(name, category, `${judgeEffect} ${shortLine}`);
+    const picked = autoPickAbilityIcon(name, category, `${judgeEffect} ${shortLine} ${tagsText}`);
     setIconId(picked);
+  };
+
+  const resetReview = () => {
+    if (gmReview) setGmReview(undefined);
+  };
+
+  const handleReviewWithGm = async () => {
+    if (!name.trim()) {
+      setError('Сначала укажите название приёма.');
+      return;
+    }
+    setReviewing(true);
+    try {
+      const formattedCost =
+        costAmount.trim() === '' || costAmount.trim() === '0'
+          ? '0'
+          : `${costAmount.trim()} ${costResource}`.trim();
+      const review = await reviewCustomEntityWithGm(
+        'technique',
+        world,
+        {
+          name,
+          description: shortLine || judgeEffect || narratorNote,
+          cost: formattedCost,
+          modifier: [rollBonus, damageModifier, sceneBonus].filter(Boolean).join('; ') || undefined,
+          extra: `Тип: ${TECHNIQUE_TYPE_LABELS[techniqueType]}. Кулдаун: ${COOLDOWN_TYPE_LABELS[cooldownType]}${
+            cooldownType === 'turns' ? ` (${cooldownTurns})` : ''
+          }. Теги: ${tagsText || 'нет'}.`,
+        },
+        reviewContext,
+        apiSettings,
+      );
+      setGmReview(review);
+    } finally {
+      setReviewing(false);
+    }
+  };
+
+  const handleAcceptSuggestion = () => {
+    if (!gmReview) return;
+    if (gmReview.suggestedName) setName(gmReview.suggestedName);
+    if (gmReview.suggestedDescription) setShortLine(gmReview.suggestedDescription);
+    if (gmReview.suggestedCost !== undefined) {
+      const parsed = splitCost(gmReview.suggestedCost, costResource);
+      setCostAmount(parsed.amount);
+      setCostResource(parsed.resource);
+    }
+    if (gmReview.suggestedModifier !== undefined) {
+      setDamageModifier(gmReview.suggestedModifier);
+    }
+    setGmReview({
+      status: 'approved',
+      reason: 'Правка Ведущего принята.',
+      appliedAdjustment: true,
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError('Укажите название способности.');
+      setError('Укажите название приёма.');
       return;
     }
 
@@ -84,12 +191,20 @@ export function NewAbilityModal({
       shortLine.trim() ||
       judgeEffect.trim() ||
       narratorNote.trim() ||
-      'Авторская способность персонажа.';
+      'Авторский приём персонажа.';
+
+    const parsedTags = tagsText
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
 
     const ability: WorldTechniqueDef = {
-      id: `tq_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: initialAbility?.id ?? `tq_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: name.trim(),
       category: category.trim() || 'Особое',
+      techniqueType,
+      tags: parsedTags.length > 0 ? parsedTags : undefined,
+      damageModifier: damageModifier.trim() || undefined,
       cost: formattedCost,
       description,
       icon: iconId,
@@ -102,13 +217,15 @@ export function NewAbilityModal({
       sceneBonus: sceneBonus.trim() || undefined,
       cooldownType,
       cooldownTurns: cooldownType === 'turns' ? Math.max(1, Math.round(cooldownTurns) || 2) : undefined,
+      cooldownRemaining: initialAbility?.cooldownRemaining,
       instantEffect,
       instantEffectName: instantEffect && instantEffectName.trim() ? instantEffectName.trim() : undefined,
-      isAoe,
-      isCustom: true,
+      isAoe: isAoe || techniqueType === 'aoe',
+      isCustom: initialAbility ? initialAbility.isCustom ?? true : true,
+      gmReview,
     };
 
-    onCreate(ability);
+    onCreate(ability, canSaveToWorldCatalog && saveToCatalog);
   };
 
   return (
@@ -116,14 +233,16 @@ export function NewAbilityModal({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label="Новая способность"
+      aria-label={isEditing ? 'Редактировать приём' : 'Новый приём'}
     >
       <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-elevated border border-strong p-6 space-y-5">
         <div className="flex items-start justify-between gap-4 border-b border-hairline pb-4">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-primary">Новая способность</h2>
+            <h2 className="font-display text-2xl font-semibold text-primary">
+              {isEditing ? 'Редактировать приём' : 'Новый приём / способность'}
+            </h2>
             <p className="text-xs text-secondary mt-0.5">
-              Добавится в лист персонажа с параметрами для судьи и рассказчика.
+              Параметры приёма, теги, кулдаун, цена ресурса и заметки для судьи и рассказчика.
             </p>
           </div>
           <button
@@ -136,9 +255,9 @@ export function NewAbilityModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-1">
               <label className="block text-xs text-secondary mb-1.5" htmlFor="ab-name">
                 Название
               </label>
@@ -149,10 +268,34 @@ export function NewAbilityModal({
                 onChange={(e) => {
                   setName(e.target.value);
                   setError('');
+                  resetReview();
                 }}
                 placeholder="Например, Разбор печати"
                 className="w-full px-3 py-2 text-sm rounded-lg bg-surface border border-hairline text-primary focus:outline-none focus:border-[var(--accent)]"
               />
+            </div>
+
+            <div>
+              <label className="block text-xs text-secondary mb-1.5" htmlFor="ab-type">
+                Тип приёма
+              </label>
+              <select
+                id="ab-type"
+                value={techniqueType}
+                onChange={(e) => {
+                  const nextType = e.target.value as TechniqueType;
+                  setTechniqueType(nextType);
+                  if (nextType === 'aoe') setIsAoe(true);
+                  resetReview();
+                }}
+                className="w-full px-3 py-2 text-sm rounded-lg bg-surface border border-hairline text-primary"
+              >
+                {(Object.keys(TECHNIQUE_TYPE_LABELS) as TechniqueType[]).map((key) => (
+                  <option key={key} value={key}>
+                    {TECHNIQUE_TYPE_LABELS[key]}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -175,8 +318,44 @@ export function NewAbilityModal({
             </div>
           </div>
 
-          {/* Icon Picker with Search & Auto-pick */}
-          <div className="space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-secondary mb-1.5" htmlFor="ab-tags">
+                Теги (через запятую)
+              </label>
+              <input
+                id="ab-tags"
+                type="text"
+                value={tagsText}
+                onChange={(e) => {
+                  setTagsText(e.target.value);
+                  resetReview();
+                }}
+                placeholder="физический, огонь, скрытность"
+                className="w-full px-3 py-2 text-xs rounded-lg bg-surface border border-hairline text-primary"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-secondary mb-1.5" htmlFor="ab-dmg-mod">
+                Модификатор проверки / урона
+              </label>
+              <input
+                id="ab-dmg-mod"
+                type="text"
+                value={damageModifier}
+                onChange={(e) => {
+                  setDamageModifier(e.target.value);
+                  resetReview();
+                }}
+                placeholder="+2 к атаке, +1 ст. огнём"
+                className="w-full px-3 py-2 text-xs rounded-lg bg-surface border border-hairline text-primary"
+              />
+            </div>
+          </div>
+
+          {/* Icon Picker */}
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-secondary inline-flex items-center gap-2">
                 Иконка:
@@ -217,7 +396,7 @@ export function NewAbilityModal({
                     type="button"
                     title={opt.label}
                     onClick={() => setIconId(opt.id)}
-                    className={`h-9 rounded-lg border flex items-center justify-center transition-colors ${
+                    className={`h-8 rounded-lg border flex items-center justify-center transition-colors ${
                       selected
                         ? 'bg-accent-soft border-[var(--accent)] text-accent'
                         : 'bg-surface border-hairline text-secondary hover:text-primary hover:bg-theme-hover'
@@ -232,26 +411,29 @@ export function NewAbilityModal({
 
           <div>
             <label className="block text-xs text-secondary mb-1.5" htmlFor="ab-short">
-              Короткая строка (для списка и подсказок)
+              Описание / эффект (кратко)
             </label>
             <input
               id="ab-short"
               type="text"
               value={shortLine}
-              onChange={(e) => setShortLine(e.target.value)}
-              placeholder="Одно предложение: суть приёма."
+              onChange={(e) => {
+                setShortLine(e.target.value);
+                resetReview();
+              }}
+              placeholder="Одно предложение: суть приёма и эффект."
               className="w-full px-3 py-2 text-sm rounded-lg bg-surface border border-hairline text-primary focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-secondary mb-1.5" htmlFor="ab-judge">
                 Эффект для судьи
               </label>
               <textarea
                 id="ab-judge"
-                rows={3}
+                rows={2}
                 value={judgeEffect}
                 onChange={(e) => setJudgeEffect(e.target.value)}
                 placeholder="Условие применения, порог успеха, последствия провала…"
@@ -265,7 +447,7 @@ export function NewAbilityModal({
               </label>
               <textarea
                 id="ab-narrator"
-                rows={3}
+                rows={2}
                 value={narratorNote}
                 onChange={(e) => setNarratorNote(e.target.value)}
                 placeholder="Как выглядит движение, интонация, детали сцены…"
@@ -275,7 +457,7 @@ export function NewAbilityModal({
           </div>
 
           {/* Check Stat & Skill */}
-          <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3">
+          <div className="p-3.5 rounded-xl bg-surface border border-hairline space-y-2.5">
             <label className="inline-flex items-center gap-2 text-xs text-primary cursor-pointer">
               <input
                 type="checkbox"
@@ -329,23 +511,29 @@ export function NewAbilityModal({
           </div>
 
           {/* Resource Cost & Bonuses */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1.5">
-              <span className="block text-xs text-secondary">Стоимость в ресурсах</span>
+              <span className="block text-xs text-secondary">Стоимость ресурса</span>
               <div className="flex gap-1.5">
                 <input
                   type="number"
                   min={0}
-                  max={50}
+                  max={500}
                   value={costAmount}
-                  onChange={(e) => setCostAmount(e.target.value)}
-                  className="w-16 px-2.5 py-2 text-xs font-mono-data rounded-lg bg-surface border border-hairline text-primary"
+                  onChange={(e) => {
+                    setCostAmount(e.target.value);
+                    resetReview();
+                  }}
+                  className="w-16 px-2 py-2 text-xs font-mono-data rounded-lg bg-surface border border-hairline text-primary"
                 />
                 <input
                   type="text"
                   list="cost-resources"
                   value={costResource}
-                  onChange={(e) => setCostResource(e.target.value)}
+                  onChange={(e) => {
+                    setCostResource(e.target.value);
+                    resetReview();
+                  }}
                   className="flex-1 min-w-0 px-2.5 py-2 text-xs rounded-lg bg-surface border border-hairline text-primary"
                 />
                 <datalist id="cost-resources">
@@ -364,8 +552,11 @@ export function NewAbilityModal({
                 id="ab-roll-bonus"
                 type="text"
                 value={rollBonus}
-                onChange={(e) => setRollBonus(e.target.value)}
-                placeholder="Например, +2 или переброс"
+                onChange={(e) => {
+                  setRollBonus(e.target.value);
+                  resetReview();
+                }}
+                placeholder="+2 или переброс"
                 className="w-full px-3 py-2 text-xs rounded-lg bg-surface border border-hairline text-primary"
               />
             </div>
@@ -378,15 +569,18 @@ export function NewAbilityModal({
                 id="ab-scene-bonus"
                 type="text"
                 value={sceneBonus}
-                onChange={(e) => setSceneBonus(e.target.value)}
-                placeholder="Например, +1 защита до отдыха"
+                onChange={(e) => {
+                  setSceneBonus(e.target.value);
+                  resetReview();
+                }}
+                placeholder="+1 защита до отдыха"
                 className="w-full px-3 py-2 text-xs rounded-lg bg-surface border border-hairline text-primary"
               />
             </div>
           </div>
 
           {/* Cooldown, Instant Effect & AOE */}
-          <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3 text-xs">
+          <div className="p-3.5 rounded-xl bg-surface border border-hairline space-y-2.5 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] text-muted mb-1" htmlFor="ab-cooldown">
@@ -431,16 +625,16 @@ export function NewAbilityModal({
                   onChange={(e) => setInstantEffect(e.target.checked)}
                   className="accent-[var(--accent)]"
                 />
-                Мгновенно наложить эффект на этом ходу
+                Мгновенный эффект на этом ходу
               </label>
               <label className="inline-flex items-center gap-2 text-primary cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={isAoe}
+                  checked={isAoe || techniqueType === 'aoe'}
                   onChange={(e) => setIsAoe(e.target.checked)}
                   className="accent-[var(--accent)]"
                 />
-                AOE-атака (несколько целей)
+                AOE (несколько целей)
               </label>
             </div>
 
@@ -449,11 +643,31 @@ export function NewAbilityModal({
                 type="text"
                 value={instantEffectName}
                 onChange={(e) => setInstantEffectName(e.target.value)}
-                placeholder="Название накладываемого эффекта (по умолчанию — по названию умения)"
+                placeholder="Название накладываемого эффекта"
                 className="w-full px-3 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
               />
             )}
           </div>
+
+          <GmReviewControl
+            review={gmReview}
+            reviewing={reviewing}
+            disabled={!name.trim()}
+            onReview={() => void handleReviewWithGm()}
+            onAcceptSuggestion={handleAcceptSuggestion}
+          />
+
+          {canSaveToWorldCatalog && (
+            <label className="inline-flex items-center gap-2 text-xs text-secondary cursor-pointer">
+              <input
+                type="checkbox"
+                checked={saveToCatalog}
+                onChange={(e) => setSaveToCatalog(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              Сохранить в общий каталог умений мира «{world?.title ?? 'текущего'}»
+            </label>
+          )}
 
           {error && <p className="text-xs text-danger">{error}</p>}
 
@@ -469,7 +683,7 @@ export function NewAbilityModal({
               type="submit"
               className="px-4 py-2 text-xs font-medium rounded-lg bg-accent"
             >
-              Сохранить способность
+              {isEditing ? 'Сохранить изменения' : 'Добавить приём'}
             </button>
           </div>
         </form>

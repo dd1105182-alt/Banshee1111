@@ -5,10 +5,15 @@ import {
   type Campaign,
   type CampaignModules,
   type CharacterProfile,
+  type CustomWorldParamReviewStatus,
+  type GmBalanceReview,
   type ReadingSettings,
 } from '../types/index.ts';
 import { INITIAL_STATE } from '../data/seedState.ts';
 import { migrateWorldSchema } from './worlds.ts';
+import { isSafeAvatarUrl } from './avatar.ts';
+import { sanitizeWorldRealism } from './worldSwitches.ts';
+import { sanitizeBodySensitivity, sanitizeMaritalStatus } from '../data/fetishCatalog.ts';
 
 const STORAGE_KEY = 'banshee_chronicle_state_v1';
 const CORRUPT_BACKUP_KEY = 'banshee_chronicle_corrupt_backup_v1';
@@ -43,6 +48,7 @@ const DEFAULT_MODULES: CampaignModules = {
     slowTravel: true,
     scarceResources: false,
     dynamicFactions: true,
+    dynamicReputation: true,
   },
   customPromptNote: '',
   adultContent: {
@@ -126,7 +132,16 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
     role: raw.role === 'player' || raw.role === 'npc' ? raw.role : asBoolean(raw.isPlayer, idx === 0) ? 'player' : 'npc',
     inParty: asBoolean(raw.inParty, idx === 0),
     inScene: asBoolean(raw.inScene, idx === 0),
-    portraitUrl: asString(raw.portraitUrl, ''),
+    portraitUrl: (() => {
+      const rawUrl = asString(raw.portraitUrl, '');
+      return rawUrl && isSafeAvatarUrl(rawUrl) ? rawUrl : '';
+    })(),
+    avatarUrl: (() => {
+      if (typeof raw.avatarUrl !== 'string') return undefined;
+      const trimmed = raw.avatarUrl.trim();
+      if (!trimmed) return '';
+      return isSafeAvatarUrl(trimmed) ? trimmed : '';
+    })(),
     bio: asString(raw.bio, ''),
     personality: asString(raw.personality, ''),
     appearance: asString(raw.appearance, ''),
@@ -134,6 +149,37 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
     worldParams: isRecord(raw.worldParams)
       ? (raw.worldParams as Record<string, string>)
       : {},
+    customWorldParams: (() => {
+      if (!isRecord(raw.customWorldParams)) return undefined;
+      const result: NonNullable<CharacterProfile['customWorldParams']> = {};
+      for (const [key, val] of Object.entries(raw.customWorldParams)) {
+        if (!isRecord(val)) continue;
+        const rawStatus = val.status;
+        const status =
+          rawStatus === 'approved' ||
+          rawStatus === 'adjusted' ||
+          rawStatus === 'rejected' ||
+          rawStatus === 'unverified'
+            ? rawStatus
+            : 'unverified';
+        result[key] = {
+          groupKey: asString(val.groupKey, key),
+          groupLabel: asString(val.groupLabel, key),
+          name: asString(val.name, ''),
+          description: asString(val.description, ''),
+          bonus: typeof val.bonus === 'string' ? val.bonus : undefined,
+          status,
+          reviewReason: typeof val.reviewReason === 'string' ? val.reviewReason : undefined,
+          suggestedName: typeof val.suggestedName === 'string' ? val.suggestedName : undefined,
+          suggestedDescription:
+            typeof val.suggestedDescription === 'string' ? val.suggestedDescription : undefined,
+          suggestedBonus: typeof val.suggestedBonus === 'string' ? val.suggestedBonus : undefined,
+          appliedAdjustment:
+            typeof val.appliedAdjustment === 'boolean' ? val.appliedAdjustment : undefined,
+        };
+      }
+      return Object.keys(result).length > 0 ? result : undefined;
+    })(),
     stats: isRecord(raw.stats) ? (raw.stats as Record<string, number>) : {},
     skills: isRecord(raw.skills) ? (raw.skills as Record<string, number>) : {},
     equipment: isRecord(raw.equipment)
@@ -146,6 +192,49 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
         const min = asNumber(r.min, 0);
         const max = Math.max(min, asNumber(r.max, 100));
         const value = Math.min(Math.max(asNumber(r.value, max), min), max);
+        const rawRule = r.recoveryRule;
+        const recoveryRule =
+          rawRule === 'manual' ||
+          rawRule === 'turn' ||
+          rawRule === 'rest' ||
+          rawRule === 'daily'
+            ? rawRule
+            : undefined;
+        const rawReview = isRecord(r.gmReview) ? r.gmReview : null;
+        const reviewStatus: CustomWorldParamReviewStatus | null =
+          rawReview?.status === 'unverified' ||
+          rawReview?.status === 'approved' ||
+          rawReview?.status === 'adjusted' ||
+          rawReview?.status === 'rejected'
+            ? rawReview.status
+            : null;
+        const gmReview: GmBalanceReview | undefined =
+          rawReview && reviewStatus
+            ? {
+                status: reviewStatus,
+                reason: typeof rawReview.reason === 'string' ? rawReview.reason : undefined,
+                suggestedName:
+                  typeof rawReview.suggestedName === 'string'
+                    ? rawReview.suggestedName
+                    : undefined,
+                suggestedDescription:
+                  typeof rawReview.suggestedDescription === 'string'
+                    ? rawReview.suggestedDescription
+                    : undefined,
+                suggestedModifier:
+                  typeof rawReview.suggestedModifier === 'string'
+                    ? rawReview.suggestedModifier
+                    : undefined,
+                suggestedCost:
+                  typeof rawReview.suggestedCost === 'string'
+                    ? rawReview.suggestedCost
+                    : undefined,
+                appliedAdjustment:
+                  typeof rawReview.appliedAdjustment === 'boolean'
+                    ? rawReview.appliedAdjustment
+                    : undefined,
+              }
+            : undefined;
         return {
           key: asString(r.key, `res_${rIdx}`),
           name: asString(r.name, 'Ресурс'),
@@ -153,6 +242,11 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
           min,
           max,
           unit: asString(r.unit, ''),
+          color: typeof r.color === 'string' ? r.color : undefined,
+          icon: typeof r.icon === 'string' ? r.icon : undefined,
+          recoveryRule,
+          isCustom: typeof r.isCustom === 'boolean' ? r.isCustom : undefined,
+          gmReview,
         };
       }),
     techniques: asArray(raw.techniques, []).filter(isRecord) as unknown as CharacterProfile['techniques'],
@@ -175,8 +269,68 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
     appearanceTags: Array.isArray(raw.appearanceTags)
       ? raw.appearanceTags.filter((t): t is string => typeof t === 'string')
       : undefined,
+    attractiveness:
+      typeof raw.attractiveness === 'number' && Number.isFinite(raw.attractiveness)
+        ? Math.min(100, Math.max(0, Math.round(raw.attractiveness)))
+        : undefined,
+    opennessStyle:
+      typeof raw.opennessStyle === 'number' && Number.isFinite(raw.opennessStyle)
+        ? Math.min(100, Math.max(0, Math.round(raw.opennessStyle)))
+        : undefined,
+    physique: typeof raw.physique === 'string' ? raw.physique : undefined,
+    physiqueBonus: typeof raw.physiqueBonus === 'string' ? raw.physiqueBonus : undefined,
+    intimacyPreferences:
+      typeof raw.intimacyPreferences === 'string' ? raw.intimacyPreferences : undefined,
+    intimacyBoundaries:
+      typeof raw.intimacyBoundaries === 'string' ? raw.intimacyBoundaries : undefined,
+    pregnancy: isRecord(raw.pregnancy)
+      ? {
+          isPregnant: asBoolean(raw.pregnancy.isPregnant, false),
+          conceptionTurn:
+            typeof raw.pregnancy.conceptionTurn === 'number' &&
+            Number.isFinite(raw.pregnancy.conceptionTurn)
+              ? Math.round(raw.pregnancy.conceptionTurn)
+              : undefined,
+          conceptionDay:
+            typeof raw.pregnancy.conceptionDay === 'number' &&
+            Number.isFinite(raw.pregnancy.conceptionDay)
+              ? Math.max(1, Math.round(raw.pregnancy.conceptionDay))
+              : undefined,
+          dueDay:
+            typeof raw.pregnancy.dueDay === 'number' && Number.isFinite(raw.pregnancy.dueDay)
+              ? Math.max(1, Math.round(raw.pregnancy.dueDay))
+              : undefined,
+          partnerId: typeof raw.pregnancy.partnerId === 'string' ? raw.pregnancy.partnerId : undefined,
+          partnerName:
+            typeof raw.pregnancy.partnerName === 'string' ? raw.pregnancy.partnerName : undefined,
+          note: typeof raw.pregnancy.note === 'string' ? raw.pregnancy.note : undefined,
+        }
+      : undefined,
+    maritalStatus: sanitizeMaritalStatus(raw.maritalStatus),
+    libidoLevel: asBoolean(raw.isPlayer, false)
+      ? undefined
+      : typeof raw.libidoLevel === 'number' && Number.isFinite(raw.libidoLevel)
+        ? Math.min(100, Math.max(0, Math.round(raw.libidoLevel)))
+        : typeof raw.sexDrive === 'number' && Number.isFinite(raw.sexDrive)
+          ? Math.min(100, Math.max(0, Math.round(raw.sexDrive)))
+          : undefined,
+    fetishes: Array.isArray(raw.fetishes)
+      ? raw.fetishes.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      : undefined,
+    bodySensitivity: sanitizeBodySensitivity(raw.bodySensitivity),
     relations: Array.isArray(raw.relations)
-      ? (raw.relations.filter(isRecord) as unknown as CharacterProfile['relations'])
+      ? raw.relations
+          .filter(isRecord)
+          .filter((entry) => typeof entry.targetId === 'string')
+          .map((entry, rIdx) => ({
+            id: asString(entry.id, `rel_${idx}_${rIdx}`),
+            targetId: asString(entry.targetId, ''),
+            facets: Array.isArray(entry.facets)
+              ? entry.facets.filter((f): f is string => typeof f === 'string').slice(0, 3)
+              : [],
+            note: typeof entry.note === 'string' ? entry.note : undefined,
+            isSecret: typeof entry.isSecret === 'boolean' ? entry.isSecret : undefined,
+          }))
       : undefined,
     family: Array.isArray(raw.family)
       ? (raw.family
@@ -205,6 +359,13 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
       : undefined,
     wounds: Array.isArray(raw.wounds)
       ? (raw.wounds.filter(isRecord) as unknown as CharacterProfile['wounds'])
+      : undefined,
+    manualOverrides: isRecord(raw.manualOverrides)
+      ? Object.fromEntries(
+          Object.entries(raw.manualOverrides).filter(
+            (entry): entry is [string, boolean] => typeof entry[1] === 'boolean',
+          ),
+        )
       : undefined,
   };
 }
@@ -258,6 +419,7 @@ export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; mi
       slowTravel: asBoolean(rawToggles?.slowTravel, DEFAULT_MODULES.worldRuleToggles.slowTravel),
       scarceResources: asBoolean(rawToggles?.scarceResources, DEFAULT_MODULES.worldRuleToggles.scarceResources),
       dynamicFactions: asBoolean(rawToggles?.dynamicFactions, DEFAULT_MODULES.worldRuleToggles.dynamicFactions),
+      dynamicReputation: asBoolean(rawToggles?.dynamicReputation, true),
     },
     customPromptNote: asString(rawModules?.customPromptNote, ''),
     adultContent: (() => {
@@ -280,6 +442,7 @@ export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; mi
       };
     })(),
     worldRevolvesAroundYou: asBoolean(rawModules?.worldRevolvesAroundYou, false),
+    realismSettings: sanitizeWorldRealism(rawModules?.realismSettings),
   };
 
   const rawCalendar = isRecord(raw.calendar) ? raw.calendar : null;
@@ -422,6 +585,94 @@ export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; mi
     turns,
     memories: asArray(raw.memories, []).filter(isRecord) as unknown as Campaign['memories'],
     factions,
+    rumors: asArray<unknown>(raw.rumors, [])
+      .filter(isRecord)
+      .map((rm, rmIdx) => {
+        const relRaw = rm.reliability;
+        const reliability: 'low' | 'medium' | 'high' | 'confirmed' =
+          relRaw === 'low' || relRaw === 'medium' || relRaw === 'high' || relRaw === 'confirmed'
+            ? relRaw
+            : 'medium';
+        return {
+          id: asString(rm.id, `rum_${idx}_${rmIdx}`),
+          title: asString(rm.title, 'Слух'),
+          content: asString(rm.content, ''),
+          zoneOrFaction: asString(rm.zoneOrFaction, 'Общая молва'),
+          locationId: typeof rm.locationId === 'string' ? rm.locationId : undefined,
+          knownLocationIds: Array.isArray(rm.knownLocationIds)
+            ? rm.knownLocationIds.filter((id): id is string => typeof id === 'string')
+            : undefined,
+          witnesses: Array.isArray(rm.witnesses)
+            ? rm.witnesses.filter((w): w is string => typeof w === 'string')
+            : undefined,
+          reliability,
+          isHidden: asBoolean(rm.isHidden, false),
+          sourceTurn:
+            typeof rm.sourceTurn === 'number' && Number.isFinite(rm.sourceTurn)
+              ? Math.round(rm.sourceTurn)
+              : undefined,
+          updatedAt: asString(rm.updatedAt, now),
+        };
+      }),
+    dilemmas: asArray<unknown>(raw.dilemmas, [])
+      .filter(isRecord)
+      .map((dl, dlIdx) => {
+        const st = dl.status;
+        const status: 'open' | 'resolved' | 'rolled_back' =
+          st === 'open' || st === 'resolved' || st === 'rolled_back' ? st : 'open';
+        const dir = dl.chosenDirection;
+        const chosenDirection =
+          dir === 'self_sacrifice' || dir === 'shift_cost' || dir === 'refuse' || dir === 'risk_bypass'
+            ? dir
+            : undefined;
+        return {
+          id: asString(dl.id, `dil_${idx}_${dlIdx}`),
+          title: asString(dl.title, 'Моральная дилемма'),
+          promptSummary: asString(dl.promptSummary, ''),
+          chosenDirection,
+          chosenDirectionLabel:
+            typeof dl.chosenDirectionLabel === 'string' ? dl.chosenDirectionLabel : undefined,
+          status,
+          turnNumber:
+            typeof dl.turnNumber === 'number' && Number.isFinite(dl.turnNumber)
+              ? Math.round(dl.turnNumber)
+              : 0,
+          consequences: Array.isArray(dl.consequences)
+            ? dl.consequences.filter(isRecord).map((c, cIdx) => {
+                const cat = c.category;
+                const category: 'freedom' | 'status' | 'resource' | 'relation' | 'safety' | 'reputation' | 'other' =
+                  cat === 'freedom' ||
+                  cat === 'status' ||
+                  cat === 'resource' ||
+                  cat === 'relation' ||
+                  cat === 'safety' ||
+                  cat === 'reputation'
+                    ? cat
+                    : 'other';
+                return {
+                  id: asString(c.id, `dcons_${dlIdx}_${cIdx}`),
+                  label: asString(c.label, 'Последствие'),
+                  category,
+                  detail: asString(c.detail, ''),
+                  active: asBoolean(c.active, true),
+                  rolledBack: typeof c.rolledBack === 'boolean' ? c.rolledBack : undefined,
+                };
+              })
+            : [],
+          isHidden: asBoolean(dl.isHidden, false),
+          updatedAt: asString(dl.updatedAt, now),
+        };
+      }),
+    manualOverrides: isRecord(raw.manualOverrides)
+      ? Object.fromEntries(
+          Object.entries(raw.manualOverrides).filter(
+            (entry): entry is [string, boolean] => typeof entry[1] === 'boolean',
+          ),
+        )
+      : undefined,
+    manualOverrideConflicts: Array.isArray(raw.manualOverrideConflicts)
+      ? (raw.manualOverrideConflicts.filter(isRecord) as unknown as Campaign['manualOverrideConflicts'])
+      : undefined,
     offscreenEvents: asArray(raw.offscreenEvents, []).filter(isRecord) as unknown as Campaign['offscreenEvents'],
     locations,
     lore: asArray(raw.lore, []).filter(isRecord) as unknown as Campaign['lore'],
@@ -707,10 +958,26 @@ function downloadJsonPayload(payload: unknown, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
+function sanitizeCharactersForExport(characters: CharacterProfile[]): CharacterProfile[] {
+  return characters.map((ch) => {
+    if (!ch.isPlayer) return ch;
+    const { libidoLevel: _drop, ...rest } = ch;
+    void _drop;
+    return rest;
+  });
+}
+
 export function exportStateAsJson(state: AppState, filename?: string): void {
   const datePart = new Date().toISOString().slice(0, 10);
   downloadJsonPayload(
-    { ...state, schemaVersion: SCHEMA_VERSION },
+    {
+      ...state,
+      campaigns: state.campaigns.map((camp) => ({
+        ...camp,
+        characters: sanitizeCharactersForExport(camp.characters),
+      })),
+      schemaVersion: SCHEMA_VERSION,
+    },
     filename ?? `banshee-backup-${datePart}.json`,
   );
 }
@@ -724,6 +991,7 @@ export function exportCampaignAsJson(campaign: Campaign): void {
     .slice(0, 40) || 'campaign';
   const normalizedExport: Campaign = {
     ...campaign,
+    characters: sanitizeCharactersForExport(campaign.characters),
     modules: {
       ...campaign.modules,
       adultContent: campaign.modules.adultContent ?? DEFAULT_MODULES.adultContent,
@@ -732,6 +1000,10 @@ export function exportCampaignAsJson(campaign: Campaign): void {
     },
     calendarEvents: campaign.calendarEvents ?? [],
     locations: campaign.locations ?? [],
+    rumors: campaign.rumors ?? [],
+    dilemmas: campaign.dilemmas ?? [],
+    manualOverrides: campaign.manualOverrides ?? {},
+    manualOverrideConflicts: campaign.manualOverrideConflicts ?? [],
     gmControlMode: campaign.gmControlMode ?? 'confirm_critical',
     gmAuditLog: campaign.gmAuditLog ?? [],
     gmPendingBatches: campaign.gmPendingBatches ?? [],

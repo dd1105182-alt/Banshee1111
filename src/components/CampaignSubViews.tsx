@@ -9,6 +9,7 @@ import {
   Loader2,
   Lock,
   MapPin,
+  Pencil,
   Pin,
   Plus,
   RotateCcw,
@@ -17,7 +18,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  EQUIPMENT_SLOTS,
   type ApiSettings,
   type Campaign,
   type ChronicleTab,
@@ -37,6 +37,7 @@ import {
   rollbackAuditEntry,
   rollbackLastGmMutation,
 } from '../services/mutationEngine.ts';
+import { ManualGmPanel } from './ManualGmPanel.tsx';
 import {
   compressCampaignMemories,
   computeMemoryBudget,
@@ -45,14 +46,22 @@ import {
   runQuickSessionEnd,
 } from '../services/pipeline.ts';
 import { COOLDOWN_TYPE_LABELS } from '../services/combat.ts';
+import { TECHNIQUE_TYPE_LABELS } from '../services/customItemReview.ts';
 import {
   applyDailyLifestyleDeduction,
   shouldShowFamilyTreeTab,
 } from '../services/gameRules.ts';
+import { getCharacterAvatar } from '../services/avatar.ts';
+import {
+  CUSTOM_PARAM_STATUS_META,
+  type CustomParamContext,
+} from '../services/worldParamReview.ts';
 import { WORLD_RULE_MODULES } from '../data/worldModules.ts';
 import { SafeBackdrop, SafePortrait } from './shared/AvatarFallback.tsx';
 import { WOUND_LABELS } from './shared/NarrativeText.tsx';
 import { AbilityIcon } from './shared/AbilityIcons.tsx';
+import { GmReviewBadge } from './shared/CustomEntityHelpers.tsx';
+import { CustomGearEditor } from './CustomGearEditor.tsx';
 import { NewAbilityModal } from './NewAbilityModal.tsx';
 import { FamilyTreePanel } from './FamilyTreePanel.tsx';
 import {
@@ -67,6 +76,9 @@ import {
 import { LocationDetailsEditor } from './LocationDetailsEditor.tsx';
 import { WorldCalendarPanel } from './WorldCalendarPanel.tsx';
 import { WorldSwitchesPanel } from './WorldSwitchesPanel.tsx';
+import { WorldRealismPanel } from './WorldRealismPanel.tsx';
+import { RumorsPanel } from './RumorsPanel.tsx';
+import { buildRealismSummaryLine } from '../services/worldSwitches.ts';
 import { PactsPanel } from './PactsPanel.tsx';
 import { PACT_SEVERITY_LABELS, PACT_STATUS_LABELS } from '../services/pacts.ts';
 
@@ -197,7 +209,7 @@ export function OverviewTab({
 
       {hero && (
         <section className="p-5 rounded-xl bg-surface border border-hairline flex flex-col sm:flex-row sm:items-center gap-5">
-          <SafePortrait src={hero.portraitUrl} alt={hero.name} name={hero.name} className="w-20 h-20" />
+          <SafePortrait src={getCharacterAvatar(hero)} alt={hero.name} name={hero.name} className="w-20 h-20" />
           <div className="space-y-1">
             <p className="text-sm font-semibold text-primary">{hero.name}</p>
             <p className="text-xs text-muted">
@@ -206,6 +218,33 @@ export function OverviewTab({
               {WOUND_LABELS[hero.wound]}
             </p>
             <p className="text-xs text-secondary max-w-2xl leading-relaxed">{hero.bio}</p>
+            {Object.keys(hero.worldParams).length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-1 text-[11px]">
+                {Object.entries(hero.worldParams).map(([key, label]) => {
+                  const custom = hero.customWorldParams?.[key];
+                  const groupLabel =
+                    custom?.groupLabel ??
+                    world?.worldParams.find((g) => g.key === key)?.label ??
+                    key;
+                  return (
+                    <span
+                      key={key}
+                      className="px-2 py-0.5 rounded-md bg-elevated border border-hairline text-secondary"
+                      title={custom?.description || undefined}
+                    >
+                      <span className="text-muted">{groupLabel}:</span>{' '}
+                      <span className="text-primary font-medium">{label}</span>
+                      {custom?.bonus ? <span className="text-accent"> ({custom.bonus})</span> : null}
+                      {custom && (
+                        <span className="ml-1 text-muted">
+                          · {CUSTOM_PARAM_STATUS_META[custom.status].label}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -220,6 +259,7 @@ interface CharactersTabProps {
   world: WorldSchema | undefined;
   apiSettings: ApiSettings;
   onUpdateCampaign: (next: Campaign) => void;
+  onSaveWorld?: (world: WorldSchema) => void;
   onNotice: (msg: string) => void;
   initialCharacterId?: string | null;
 }
@@ -229,6 +269,7 @@ export function CharactersTab({
   world,
   apiSettings,
   onUpdateCampaign,
+  onSaveWorld,
   onNotice,
   initialCharacterId,
 }: CharactersTabProps) {
@@ -247,6 +288,7 @@ export function CharactersTab({
   }, [initialCharacterId, campaign.characters]);
   const [sheetTab, setSheetTab] = useState<'profile' | 'form' | 'abilities' | 'family'>('profile');
   const [abilityModalOpen, setAbilityModalOpen] = useState(false);
+  const [editingAbility, setEditingAbility] = useState<WorldTechniqueDef | undefined>(undefined);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [npcGenOpen, setNpcGenOpen] = useState(false);
   const [npcDesc, setNpcDesc] = useState('');
@@ -255,6 +297,17 @@ export function CharactersTab({
 
   const active = campaign.characters.find((c) => c.id === selectedId) ?? campaign.characters[0];
   const canShowFamilyTab = shouldShowFamilyTreeTab(campaign.modules, active);
+
+  const reviewContext: CustomParamContext = {
+    difficulty: campaign.modules.ironMan
+      ? 'nightmare'
+      : campaign.modules.difficulty ?? 'medium',
+    ironMan: Boolean(campaign.modules.ironMan),
+    lifestyleEnabled: Boolean(campaign.modules.lifestyleEnabled),
+    familyTreeEnabled: Boolean(campaign.modules.familyTreeEnabled),
+    gachaSystem: Boolean(campaign.modules.worldRuleToggles.gachaSystem),
+    antiMetagame: Boolean(campaign.modules.worldRuleToggles.antiMetagame),
+  };
 
   // Strict invariant: if switching to player or disabling module, leave 'family' tab immediately
   useEffect(() => {
@@ -270,22 +323,47 @@ export function CharactersTab({
     });
   };
 
-  const handleAddAbilityToActive = (ability: WorldTechniqueDef) => {
+  const handleAddAbilityToActive = (
+    ability: WorldTechniqueDef,
+    saveToWorldCatalog = false,
+  ) => {
     if (!active) return;
-    if (active.techniques.some((t) => t.id === ability.id)) {
-      onNotice(`Умение «${ability.name}» уже есть на листе персонажа.`);
-      return;
-    }
+    const existsOnChar = active.techniques.some((t) => t.id === ability.id);
+    const nextTechniques = existsOnChar
+      ? active.techniques.map((t) => (t.id === ability.id ? ability : t))
+      : [...active.techniques, ability];
+
+    const existingCatalog = campaign.abilityCatalog ?? [];
+    const nextCatalog = saveToWorldCatalog
+      ? existingCatalog.some((t) => t.id === ability.id)
+        ? existingCatalog.map((t) => (t.id === ability.id ? ability : t))
+        : [...existingCatalog, ability]
+      : existingCatalog;
+
     onUpdateCampaign({
       ...campaign,
+      abilityCatalog: saveToWorldCatalog ? nextCatalog : campaign.abilityCatalog,
       characters: campaign.characters.map((c) =>
-        c.id === active.id
-          ? { ...c, techniques: [...c.techniques, ability] }
-          : c,
+        c.id === active.id ? { ...c, techniques: nextTechniques } : c,
       ),
     });
+
+    if (saveToWorldCatalog && world && onSaveWorld) {
+      const nextWorldTechs = world.techniques.some((t) => t.id === ability.id)
+        ? world.techniques.map((t) => (t.id === ability.id ? ability : t))
+        : [...world.techniques, ability];
+      onSaveWorld({ ...world, techniques: nextWorldTechs });
+    }
+
     setAbilityModalOpen(false);
-    onNotice(`Добавлено умение «${ability.name}».`);
+    setEditingAbility(undefined);
+    onNotice(
+      existsOnChar
+        ? `Приём «${ability.name}» обновлён.`
+        : saveToWorldCatalog
+          ? `Приём «${ability.name}» добавлен и сохранён в каталог мира.`
+          : `Добавлен приём «${ability.name}».`,
+    );
   };
 
   const handleRemoveAbility = (abilityId: string) => {
@@ -474,7 +552,7 @@ export function CharactersTab({
                   active?.id === char.id ? 'bg-elevated' : 'hover:bg-theme-hover'
                 }`}
               >
-                <SafePortrait src={char.portraitUrl} alt={char.name} name={char.name} className="w-12 h-12" />
+                <SafePortrait src={getCharacterAvatar(char)} alt={char.name} name={char.name} className="w-12 h-12" />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium text-primary truncate">{char.name}</p>
                   <p className="text-xs text-muted truncate">
@@ -491,7 +569,7 @@ export function CharactersTab({
             <div className="lg:col-span-8 p-6 rounded-xl bg-surface border border-hairline space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-hairline pb-5">
                 <div className="flex items-center gap-4">
-                  <SafePortrait src={active.portraitUrl} alt={active.name} name={active.name} className="w-20 h-20" />
+                  <SafePortrait src={getCharacterAvatar(active)} alt={active.name} name={active.name} className="w-20 h-20" />
                   <div>
                     <h2 className="font-display text-3xl font-semibold text-primary">{active.name}</h2>
                     <p className="text-sm text-secondary">{active.title}</p>
@@ -563,6 +641,12 @@ export function CharactersTab({
                   <CharacterFullEditor
                     character={active}
                     allCharacters={campaign.characters}
+                    worldCruelty={campaign.modules.realismSettings?.worldCrueltyAndThreats ?? 25}
+                    allowPhysiqueStatBonus={Boolean(
+                      campaign.modules.realismSettings?.allowPhysiqueStatBonus,
+                    )}
+                    realismSettings={campaign.modules.realismSettings}
+                    antiMetagame={campaign.modules.worldRuleToggles.antiMetagame}
                     onChange={(nextChar) =>
                       onUpdateCampaign({
                         ...campaign,
@@ -573,37 +657,42 @@ export function CharactersTab({
                     }
                   />
 
-                  {active.isPlayer && (
-                    <div className="space-y-3 pt-2 border-t border-hairline">
-                      <h3 className="text-sm font-semibold text-primary">Снаряжение (9 слотов)</h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                        {EQUIPMENT_SLOTS.map((slot) => {
-                          const item = active.equipment[slot.key];
-                          return (
-                            <div key={slot.key} className="p-3 rounded-lg bg-elevated border border-hairline">
-                              <p className="text-muted">{slot.label}</p>
-                              <p className="mt-1 text-primary font-medium">{item?.name ?? 'Пусто'}</p>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <EquipmentModifiersPanel
-                        character={active}
-                        onChange={(nextChar) =>
-                          onUpdateCampaign({
-                            ...campaign,
-                            characters: campaign.characters.map((c) =>
-                              c.id === nextChar.id ? nextChar : c,
-                            ),
-                          })
-                        }
-                      />
-                    </div>
-                  )}
+                  <div className="space-y-4 pt-3 border-t border-hairline">
+                    <CustomGearEditor
+                      equipment={active.equipment}
+                      inventory={active.inventory}
+                      world={world}
+                      apiSettings={apiSettings}
+                      reviewContext={reviewContext}
+                      heading="Снаряжение и инвентарь"
+                      onChange={({ equipment, inventory }) =>
+                        onUpdateCampaign({
+                          ...campaign,
+                          characters: campaign.characters.map((c) =>
+                            c.id === active.id ? { ...c, equipment, inventory } : c,
+                          ),
+                        })
+                      }
+                    />
+                    <EquipmentModifiersPanel
+                      character={active}
+                      onChange={(nextChar) =>
+                        onUpdateCampaign({
+                          ...campaign,
+                          characters: campaign.characters.map((c) =>
+                            c.id === nextChar.id ? nextChar : c,
+                          ),
+                        })
+                      }
+                    />
+                  </div>
                 </div>
               ) : sheetTab === 'form' ? (
                 <CharacterFormTab
                   character={active}
+                  world={world}
+                  apiSettings={apiSettings}
+                  reviewContext={reviewContext}
                   onChange={(nextChar) =>
                     onUpdateCampaign({
                       ...campaign,
@@ -629,11 +718,14 @@ export function CharactersTab({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setAbilityModalOpen(true)}
+                        onClick={() => {
+                          setEditingAbility(undefined);
+                          setAbilityModalOpen(true);
+                        }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-accent whitespace-nowrap shrink-0"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        Новая способность
+                        Добавить приём
                       </button>
                     </div>
                   </div>
@@ -711,27 +803,62 @@ export function CharactersTab({
                                 </p>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveAbility(tech.id)}
-                              className="p-1 rounded-md text-muted hover:text-danger shrink-0"
-                              aria-label={`Удалить умение ${tech.name}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingAbility(tech);
+                                  setAbilityModalOpen(true);
+                                }}
+                                className="p-1 rounded-md text-muted hover:text-primary"
+                                aria-label={`Редактировать умение ${tech.name}`}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveAbility(tech.id)}
+                                className="p-1 rounded-md text-muted hover:text-danger"
+                                aria-label={`Удалить умение ${tech.name}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
                           <p className="text-xs text-secondary leading-relaxed">
                             {tech.shortLine || tech.description}
                           </p>
 
-                          {(tech.checkStat || tech.rollBonus || tech.sceneBonus) && (
+                          {(tech.techniqueType || (tech.tags && tech.tags.length > 0) || tech.gmReview) && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                              {tech.techniqueType && (
+                                <span className="px-2 py-0.5 rounded bg-surface border border-hairline text-primary">
+                                  {TECHNIQUE_TYPE_LABELS[tech.techniqueType]}
+                                </span>
+                              )}
+                              {tech.tags?.map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="px-1.5 py-0.5 rounded bg-surface border border-hairline text-muted"
+                                >
+                                  #{tag}
+                                </span>
+                              ))}
+                              <GmReviewBadge review={tech.gmReview} />
+                            </div>
+                          )}
+
+                          {(tech.checkStat || tech.rollBonus || tech.sceneBonus || tech.damageModifier) && (
                             <p className="text-[11px] font-mono-data text-accent leading-snug">
                               {tech.checkStat
                                 ? `Проверка: ${tech.checkStat}${tech.checkSkill ? ` / ${tech.checkSkill}` : ''}`
                                 : ''}
-                              {tech.rollBonus ? `${tech.checkStat ? ' · ' : ''}На бросок: ${tech.rollBonus}` : ''}
-                              {tech.sceneBonus ? `${tech.checkStat || tech.rollBonus ? ' · ' : ''}На сцену: ${tech.sceneBonus}` : ''}
+                              {tech.damageModifier
+                                ? `${tech.checkStat ? ' · ' : ''}Мод.: ${tech.damageModifier}`
+                                : ''}
+                              {tech.rollBonus ? `${tech.checkStat || tech.damageModifier ? ' · ' : ''}На бросок: ${tech.rollBonus}` : ''}
+                              {tech.sceneBonus ? `${tech.checkStat || tech.damageModifier || tech.rollBonus ? ' · ' : ''}На сцену: ${tech.sceneBonus}` : ''}
                             </p>
                           )}
 
@@ -789,7 +916,14 @@ export function CharactersTab({
           world={world}
           resources={active.resources}
           existingCategories={existingCategories}
-          onClose={() => setAbilityModalOpen(false)}
+          initialAbility={editingAbility}
+          apiSettings={apiSettings}
+          reviewContext={reviewContext}
+          canSaveToWorldCatalog={Boolean(world && onSaveWorld)}
+          onClose={() => {
+            setAbilityModalOpen(false);
+            setEditingAbility(undefined);
+          }}
           onCreate={handleAddAbilityToActive}
         />
       )}
@@ -1008,6 +1142,7 @@ export function ChronicleTabView({
               { id: 'sessions', label: 'Сессии' },
               { id: 'memory', label: 'Память' },
               { id: 'factions', label: 'Фракции' },
+              { id: 'rumors', label: 'Слухи и молва' },
               { id: 'stitch', label: 'Склейка' },
               { id: 'saves', label: 'Сохранения' },
               { id: 'gallery', label: 'Галерея' },
@@ -1288,6 +1423,14 @@ export function ChronicleTabView({
             </div>
           </div>
         </div>
+      )}
+
+      {sub === 'rumors' && (
+        <RumorsPanel
+          campaign={campaign}
+          onUpdateCampaign={onUpdateCampaign}
+          onNotice={onNotice}
+        />
       )}
 
       {sub === 'stitch' && (
@@ -2149,6 +2292,8 @@ export function GameSettingsTab({
   onUpdateReading,
   onNotice,
 }: GameSettingsTabProps) {
+  const [realismAdvancedOpen, setRealismAdvancedOpen] = useState(false);
+  const [realismEditUnlocked, setRealismEditUnlocked] = useState(false);
   const budget = computeMemoryBudget(campaign);
   const tracedTurns = campaign.turns.filter((t) => t.pipelineTrace && t.pipelineTrace.length > 0);
   const latestTraced = tracedTurns[tracedTurns.length - 1];
@@ -2443,6 +2588,64 @@ export function GameSettingsTab({
           onUpdateCampaign={onUpdateCampaign}
         />
 
+        <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-medium text-primary">18+ и реализм мира</p>
+              <p className="text-[11px] font-mono-data text-muted leading-snug">
+                {buildRealismSummaryLine(campaign.modules)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setRealismAdvancedOpen((prev) => {
+                  const next = !prev;
+                  if (!next) setRealismEditUnlocked(false);
+                  return next;
+                })
+              }
+              className="px-3 py-1.5 rounded-lg border border-hairline bg-elevated hover:bg-theme-hover text-secondary hover:text-primary shrink-0"
+            >
+              {realismAdvancedOpen ? 'Скрыть дополнительно' : 'Дополнительно'}
+            </button>
+          </div>
+
+          {realismAdvancedOpen && (
+            <div className="pt-2 border-t border-hairline space-y-3">
+              {!realismEditUnlocked ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-elevated border border-hairline">
+                  <p className="text-[11px] text-secondary leading-snug">
+                    Параметры скопированы из настроек мира при старте. Правка меняет только эту кампанию.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setRealismEditUnlocked(true)}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--accent)] bg-accent-soft text-accent font-medium shrink-0"
+                  >
+                    Изменить для кампании
+                  </button>
+                </div>
+              ) : (
+                <WorldRealismPanel
+                  title="Изменить реализм для этой кампании"
+                  value={campaign.modules.realismSettings}
+                  showDetailedHints
+                  onChange={(next) =>
+                    onUpdateCampaign({
+                      ...campaign,
+                      modules: {
+                        ...campaign.modules,
+                        realismSettings: next,
+                      },
+                    })
+                  }
+                />
+              )}
+            </div>
+          )}
+        </div>
+
         <div>
           <label className="block text-xs text-secondary mb-1.5" htmlFor="custom-prompt-note">
             Дополнительные указания Ведущему
@@ -2616,6 +2819,12 @@ export function GameSettingsTab({
             {latestRawTurn?.rawResponse || 'Ответов от модели пока не было.'}
           </pre>
         </div>
+
+        <ManualGmPanel
+          campaign={campaign}
+          onUpdateCampaign={onUpdateCampaign}
+          onNotice={onNotice}
+        />
 
         {/* GM State Mutation Access Control, Audit Log & Packet Debugger */}
         <div className="p-5 rounded-xl bg-surface border border-hairline space-y-5">

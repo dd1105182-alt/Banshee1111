@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { User } from 'lucide-react';
 
 interface SafePortraitProps {
@@ -11,12 +11,20 @@ interface SafePortraitProps {
 export function SafePortrait({ src, alt, name, className = 'w-12 h-12' }: SafePortraitProps) {
   const [failed, setFailed] = useState(false);
 
-  const initials = name
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((p) => p[0] ?? '')
-    .join('')
-    .toUpperCase();
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  const isTiny = /\bw-[456]\b/.test(className);
+  const initial = name.trim().slice(0, 1).toUpperCase();
+  const initials = isTiny
+    ? initial
+    : name
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((p) => p[0] ?? '')
+        .join('')
+        .toUpperCase();
 
   if (!src || failed) {
     return (
@@ -25,9 +33,11 @@ export function SafePortrait({ src, alt, name, className = 'w-12 h-12' }: SafePo
         aria-label={alt}
       >
         {initials ? (
-          <span className="font-display text-lg font-semibold">{initials}</span>
+          <span className={isTiny ? 'text-[10px] font-semibold leading-none' : 'font-display text-lg font-semibold'}>
+            {initials}
+          </span>
         ) : (
-          <User className="w-5 h-5" />
+          <User className={isTiny ? 'w-3 h-3' : 'w-5 h-5'} />
         )}
       </div>
     );
