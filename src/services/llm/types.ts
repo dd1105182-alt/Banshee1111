@@ -118,10 +118,21 @@ export async function performFetch(
   }, timeoutMs);
   try {
     if (useProxy) {
+      const proxyHeaders: Record<string, string> = {
+        ...headers,
+        'x-target-url': url,
+      };
+      if (
+        method === 'POST' &&
+        !proxyHeaders['Content-Type'] &&
+        !proxyHeaders['content-type']
+      ) {
+        proxyHeaders['Content-Type'] = 'application/json';
+      }
       const proxyRes = await fetch('/api/llm-proxy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, method, headers, body }),
+        method,
+        headers: proxyHeaders,
+        body: method === 'POST' ? body : undefined,
         signal: controller.signal,
       });
       const text = await proxyRes.text();

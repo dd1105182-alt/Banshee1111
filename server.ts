@@ -103,13 +103,71 @@ async function startServer(): Promise<void> {
   });
 
   // Optional BYOK CORS proxy: validates destination strictly and never stores or logs keys.
-  app.post('/api/llm-proxy', async (req: Request, res: Response) => {
-    const payload = (req.body ?? {}) as ProxyRequestBody;
-    const rawUrl = typeof payload.url === 'string' ? payload.url.trim() : '';
-    const method = payload.method === 'GET' ? 'GET' : 'POST';
+  app.all('/api/llm-proxy', async (req: Request, res: Response) => {
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+
+    const headerTarget =
+      typeof req.headers['x-target-url'] === 'string' ? req.headers['x-target-url'].trim() : '';
+    const queryTarget =
+      typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const directTargetUrl = headerTarget || queryTarget;
+
+    const allowedHeaderNames = new Set([
+      'content-type',
+      'authorization',
+      'x-api-key',
+      'x-goog-api-key',
+      'http-referer',
+      'x-title',
+      'accept',
+    ]);
+
+    let rawUrl = '';
+    let method: 'GET' | 'POST' = req.method === 'GET' ? 'GET' : 'POST';
+    const outgoingHeaders: Record<string, string> = {};
+    let outgoingBody: string | undefined;
+
+    if (directTargetUrl) {
+      rawUrl = directTargetUrl;
+      if (req.method !== 'GET' && req.method !== 'POST') {
+        res.status(405).json({ error: 'Метод не поддерживается прокси.' });
+        return;
+      }
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (allowedHeaderNames.has(k.toLowerCase()) && typeof v === 'string' && v.length > 0) {
+          outgoingHeaders[k] = v;
+        }
+      }
+      if (method === 'POST' && req.body !== undefined) {
+        outgoingBody = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
+        if (!outgoingHeaders['Content-Type'] && !outgoingHeaders['content-type']) {
+          outgoingHeaders['Content-Type'] = 'application/json';
+        }
+      }
+    } else if (req.method === 'POST') {
+      const payload = (req.body ?? {}) as ProxyRequestBody;
+      rawUrl = typeof payload.url === 'string' ? payload.url.trim() : '';
+      method = payload.method === 'GET' ? 'GET' : 'POST';
+      if (payload.headers && typeof payload.headers === 'object' && !Array.isArray(payload.headers)) {
+        for (const [k, v] of Object.entries(payload.headers as Record<string, unknown>)) {
+          if (allowedHeaderNames.has(k.toLowerCase()) && typeof v === 'string') {
+            outgoingHeaders[k] = v;
+          }
+        }
+      }
+      if (method === 'POST' && payload.body !== undefined) {
+        outgoingBody = typeof payload.body === 'string' ? payload.body : JSON.stringify(payload.body);
+        if (!outgoingHeaders['Content-Type'] && !outgoingHeaders['content-type']) {
+          outgoingHeaders['Content-Type'] = 'application/json';
+        }
+      }
+    }
 
     if (!rawUrl) {
-      res.status(400).json({ error: 'Не указан URL запроса.' });
+      res.status(400).json({ error: 'Не указан URL запроса (передайте x-target-url или ?url=).' });
       return;
     }
 
@@ -117,23 +175,6 @@ async function startServer(): Promise<void> {
     if (!check.ok) {
       res.status(400).json({ error: check.error });
       return;
-    }
-
-    const allowedHeaderNames = new Set([
-      'content-type',
-      'authorization',
-      'x-goog-api-key',
-      'http-referer',
-      'x-title',
-      'accept',
-    ]);
-    const outgoingHeaders: Record<string, string> = {};
-    if (payload.headers && typeof payload.headers === 'object' && !Array.isArray(payload.headers)) {
-      for (const [k, v] of Object.entries(payload.headers as Record<string, unknown>)) {
-        if (allowedHeaderNames.has(k.toLowerCase()) && typeof v === 'string') {
-          outgoingHeaders[k] = v;
-        }
-      }
     }
 
     const controller = new AbortController();
@@ -146,11 +187,8 @@ async function startServer(): Promise<void> {
         redirect: 'error',
         signal: controller.signal,
       };
-      if (method === 'POST' && payload.body !== undefined) {
-        fetchInit.body = typeof payload.body === 'string' ? payload.body : JSON.stringify(payload.body);
-        if (!outgoingHeaders['Content-Type'] && !outgoingHeaders['content-type']) {
-          outgoingHeaders['Content-Type'] = 'application/json';
-        }
+      if (method === 'POST' && outgoingBody !== undefined) {
+        fetchInit.body = outgoingBody;
       }
 
       const upstream = await fetch(check.url.toString(), fetchInit);

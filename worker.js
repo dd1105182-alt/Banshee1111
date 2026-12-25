@@ -3,7 +3,7 @@ export default {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, x-api-key, x-target-url",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, x-api-key, x-goog-api-key, HTTP-Referer, X-Title, Accept, x-target-url",
     };
 
     if (request.method === "OPTIONS") {
@@ -24,7 +24,7 @@ export default {
       }
 
       const forwardHeaders = new Headers();
-      for (const name of ["Authorization", "x-api-key", "Content-Type"]) {
+      for (const name of ["Authorization", "x-api-key", "x-goog-api-key", "HTTP-Referer", "X-Title", "Accept", "Content-Type"]) {
         const value = request.headers.get(name);
         if (value) forwardHeaders.set(name, value);
       }
