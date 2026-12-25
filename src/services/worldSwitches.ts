@@ -14,6 +14,7 @@ import type {
 import {
   DEFAULT_FETISH_LABELS,
   describeLibidoLevel,
+  formatSexualLifeSummary,
   getMaritalStatusLabel,
 } from '../data/fetishCatalog.ts';
 
@@ -1072,6 +1073,12 @@ export function buildWorldRealismPrompt(
         .join(', ');
       if (topZones) {
         parts.push(`чувствительные зоны: ${topZones}`);
+      }
+    }
+    if (Boolean(campaign.modules.adultContent?.enabled) || r.worldIntimacyRealism) {
+      const sexLifeBits = formatSexualLifeSummary(ch);
+      if (sexLifeBits.length > 0) {
+        parts.push(...sexLifeBits);
       }
     }
     return `- ${ch.name}: ${parts.join('; ')}.`;

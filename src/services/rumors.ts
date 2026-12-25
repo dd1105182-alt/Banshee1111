@@ -6,7 +6,11 @@ import type {
   RumorReliability,
 } from '../types/index.ts';
 import { getRelationTagDescription } from '../data/relationTags.ts';
-import { describeLibidoLevel, getMaritalStatusLabel } from '../data/fetishCatalog.ts';
+import {
+  describeLibidoLevel,
+  formatSexualLifeSummary,
+  getMaritalStatusLabel,
+} from '../data/fetishCatalog.ts';
 import { getDifficultyConfig, getEffectiveMercyChance } from './gameRules.ts';
 import {
   STRICT_NON_COERCION_SAFETY_RULE,
@@ -267,6 +271,7 @@ export interface GmContextCharacterSummary {
   libidoHasSecretBoost?: boolean;
   fetishes: string[];
   bodySensitivity: { id: string; label: string; value: number; isCustom?: boolean }[];
+  sexualLifeSummary?: string[];
   customTechniques: string[];
   customItems: string[];
   customResources: string[];
@@ -398,6 +403,12 @@ export function buildGmContext(
         value: z.value,
         isCustom: z.isCustom,
       })),
+      ...(Boolean(m.adultContent?.enabled) || r.worldIntimacyRealism
+        ? (() => {
+            const summary = formatSexualLifeSummary(ch, { hideSecret: isPlayerSafeView });
+            return summary.length > 0 ? { sexualLifeSummary: summary } : {};
+          })()
+        : {}),
       customTechniques: ch.techniques.filter((t) => t.isCustom).map((t) => t.name),
       customItems: [
         ...Object.values(ch.equipment).filter((item): item is NonNullable<typeof item> => Boolean(item?.isCustom)),
@@ -481,6 +492,9 @@ export function buildGmContext(
         .map((z) => `${z.label} ${z.value}%`)
         .join(', ');
       if (top) bits.push(`чувств. зоны: ${top}`);
+    }
+    if (ch.sexualLifeSummary && ch.sexualLifeSummary.length > 0) {
+      bits.push(...ch.sexualLifeSummary);
     }
     return bits.length > 0 ? `- ${ch.name}: ${bits.join(' · ')}.` : '';
   }).filter(Boolean);

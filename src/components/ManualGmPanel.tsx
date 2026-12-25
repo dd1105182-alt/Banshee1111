@@ -41,6 +41,7 @@ import {
   resolveManualOverrideConflictAcceptAi,
   resolveManualOverrideConflictKeepMine,
 } from '../services/mutationEngine.ts';
+import { IntimateBodyBlock } from './IntimateBodyBlock.tsx';
 
 interface ManualGmPanelProps {
   campaign: Campaign;
@@ -112,9 +113,11 @@ function LockButton({
 
 export function ManualGmPanel({ campaign, onUpdateCampaign, onNotice }: ManualGmPanelProps) {
   const [tab, setTab] = useState<ManualTab>('npc');
-  const npcs = campaign.characters.filter((c) => !c.isPlayer);
-  const [selectedNpcId, setSelectedNpcId] = useState<string>(npcs[0]?.id ?? '');
-  const selectedNpc = npcs.find((c) => c.id === selectedNpcId) ?? npcs[0];
+  const allChars = campaign.characters;
+  const [selectedNpcId, setSelectedNpcId] = useState<string>(
+    allChars.find((c) => !c.isPlayer)?.id ?? allChars[0]?.id ?? '',
+  );
+  const selectedNpc = allChars.find((c) => c.id === selectedNpcId) ?? allChars[0];
 
   const [newRelTargetId, setNewRelTargetId] = useState('');
   const [newRelFacet, setNewRelFacet] = useState(RELATION_TAGS[0]?.label ?? 'Симпатия');
@@ -344,7 +347,7 @@ export function ManualGmPanel({ campaign, onUpdateCampaign, onNotice }: ManualGm
       <div className="inline-flex flex-wrap gap-1 p-1 rounded-lg bg-elevated border border-hairline text-xs">
         {(
           [
-            ['npc', `NPC (${npcs.length})`],
+            ['npc', `Персонажи (${allChars.length})`],
             ['world', 'Мир и модули'],
             ['rumors', `Слухи (${rumors.length})`],
             ['dilemmas', `Дилеммы (${dilemmas.length})`],
@@ -367,26 +370,27 @@ export function ManualGmPanel({ campaign, onUpdateCampaign, onNotice }: ManualGm
       {tab === 'npc' && (
         <div className="space-y-4 text-xs">
           {!selectedNpc ? (
-            <p className="text-muted">В кампании пока нет NPC.</p>
+            <p className="text-muted">В кампании пока нет персонажей.</p>
           ) : (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-muted">Персонаж NPC:</span>
+                <span className="text-muted">Персонаж:</span>
                 <select
                   value={selectedNpc.id}
                   onChange={(e) => setSelectedNpcId(e.target.value)}
                   className="px-2.5 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
                 >
-                  {npcs.map((n) => (
+                  {allChars.map((n) => (
                     <option key={n.id} value={n.id}>
                       {n.name}
+                      {n.isPlayer ? ' (Герой)' : ''}
                     </option>
                   ))}
                 </select>
               </div>
 
               {/* Libido (NPC-only) */}
-              {(() => {
+              {!selectedNpc.isPlayer && (() => {
                 const val = Math.min(100, Math.max(0, Math.round(selectedNpc.libidoLevel ?? 30)));
                 const info = describeLibidoLevel(val);
                 const locked = Boolean(selectedNpc.manualOverrides?.libidoLevel);
@@ -786,6 +790,30 @@ export function ManualGmPanel({ campaign, onUpdateCampaign, onNotice }: ManualGm
                   </button>
                 </div>
               </div>
+
+              {/* Sexual Life & Body Measurements (Hero & NPC) */}
+              <IntimateBodyBlock
+                value={selectedNpc}
+                gender={selectedNpc.gender}
+                locks={selectedNpc.manualOverrides}
+                onToggleLock={(key) => toggleNpcLock(selectedNpc, key)}
+                onChange={(patch) => {
+                  const nextLocks = { ...(selectedNpc.manualOverrides ?? {}) };
+                  if ('isVirgin' in patch) nextLocks.isVirgin = true;
+                  if ('partnersCount' in patch) nextLocks.partnersCount = true;
+                  if ('sexualHistoryNote' in patch) nextLocks.sexualHistoryNote = true;
+                  if ('sexualHistorySecret' in patch) nextLocks.sexualHistorySecret = true;
+                  if ('bodyMeasurements' in patch) nextLocks.bodyMeasurements = true;
+                  onUpdateCampaign({
+                    ...campaign,
+                    characters: campaign.characters.map((c) =>
+                      c.id === selectedNpc.id
+                        ? { ...c, ...patch, manualOverrides: nextLocks }
+                        : c,
+                    ),
+                  });
+                }}
+              />
             </>
           )}
         </div>

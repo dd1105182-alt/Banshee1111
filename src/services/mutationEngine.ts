@@ -35,7 +35,13 @@ import type {
 } from '../types/index.ts';
 import { sanitizeWorldRealism } from './worldSwitches.ts';
 import { sanitizeRumorReliability } from './rumors.ts';
-import { sanitizeBodySensitivity, sanitizeMaritalStatus } from '../data/fetishCatalog.ts';
+import {
+  sanitizeBodyMeasurements,
+  sanitizeBodySensitivity,
+  sanitizeIsVirgin,
+  sanitizeMaritalStatus,
+  sanitizePartnersCount,
+} from '../data/fetishCatalog.ts';
 
 const ALLOWED_OP_TYPES = new Set<GmOperationType>([
   'character.upsert',
@@ -720,6 +726,38 @@ function applySingleOperation(
             p.bodySensitivity !== undefined
               ? sanitizeBodySensitivity(p.bodySensitivity) ?? existing.bodySensitivity
               : existing.bodySensitivity,
+          isVirgin:
+            p.isVirgin !== undefined
+              ? p.isVirgin === null
+                ? undefined
+                : sanitizeIsVirgin(p.isVirgin) ?? existing.isVirgin
+              : existing.isVirgin,
+          partnersCount:
+            p.partnersCount !== undefined
+              ? p.partnersCount === null
+                ? undefined
+                : sanitizePartnersCount(p.partnersCount) ?? existing.partnersCount
+              : existing.partnersCount,
+          sexualHistoryNote:
+            p.sexualHistoryNote !== undefined
+              ? typeof p.sexualHistoryNote === 'string'
+                ? p.sexualHistoryNote.trim() || undefined
+                : p.sexualHistoryNote === null
+                  ? undefined
+                  : existing.sexualHistoryNote
+              : existing.sexualHistoryNote,
+          sexualHistorySecret:
+            p.sexualHistorySecret !== undefined
+              ? typeof p.sexualHistorySecret === 'boolean'
+                ? p.sexualHistorySecret
+                : existing.sexualHistorySecret
+              : existing.sexualHistorySecret,
+          bodyMeasurements:
+            p.bodyMeasurements !== undefined
+              ? p.bodyMeasurements === null
+                ? undefined
+                : sanitizeBodyMeasurements(p.bodyMeasurements) ?? existing.bodyMeasurements
+              : existing.bodyMeasurements,
           relations: Array.isArray(p.relations)
             ? (p.relations as CharacterProfile['relations'])
             : existing.relations,
@@ -865,6 +903,15 @@ function applySingleOperation(
           ? p.fetishes.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
           : undefined,
         bodySensitivity: sanitizeBodySensitivity(p.bodySensitivity),
+        isVirgin: sanitizeIsVirgin(p.isVirgin),
+        partnersCount: sanitizePartnersCount(p.partnersCount),
+        sexualHistoryNote:
+          typeof p.sexualHistoryNote === 'string' && p.sexualHistoryNote.trim()
+            ? p.sexualHistoryNote.trim()
+            : undefined,
+        sexualHistorySecret:
+          typeof p.sexualHistorySecret === 'boolean' ? p.sexualHistorySecret : undefined,
+        bodyMeasurements: sanitizeBodyMeasurements(p.bodyMeasurements),
         relations: Array.isArray(p.relations)
           ? (p.relations as CharacterProfile['relations'])
           : undefined,
@@ -2204,6 +2251,11 @@ const CHAR_LOCK_LABELS: Record<string, string> = {
   relations: 'Связи / isSecret',
   bodySensitivity: 'Чувствительность тела',
   fetishes: 'Фетиши / вкусы',
+  isVirgin: 'Девственность',
+  partnersCount: 'Число партнёров',
+  sexualHistoryNote: 'Заметка об опыте',
+  sexualHistorySecret: 'Скрытность опыта',
+  bodyMeasurements: 'Параметры тела',
 };
 
 const MODULE_LOCK_LABELS: Record<string, string> = {

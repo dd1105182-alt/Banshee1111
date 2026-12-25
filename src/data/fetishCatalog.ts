@@ -1,4 +1,9 @@
-import type { BodySensitivityZone, MaritalStatus } from '../types/index.ts';
+import type {
+  BodyMeasurements,
+  BodyMeasurementZone,
+  BodySensitivityZone,
+  MaritalStatus,
+} from '../types/index.ts';
 
 export const MARITAL_STATUS_LABELS: Record<MaritalStatus, string> = {
   single: 'Не женат / Не замужем',
@@ -174,4 +179,121 @@ export function describeLibidoLevel(value = 30): {
     label: 'Острая потребность',
     effectHint: 'Сильное отвлечение: −10% к проверкам воли/фокуса, ищет разрядки.',
   };
+}
+
+export const DEFAULT_BODY_MEASUREMENT_ZONES: { id: string; label: string; placeholder: string }[] = [
+  { id: 'neck', label: 'Шея', placeholder: 'Тонкая, 34 см…' },
+  { id: 'lips', label: 'Губы', placeholder: 'Полные, узкие…' },
+  { id: 'waist', label: 'Талия', placeholder: '62 см…' },
+  { id: 'hands', label: 'Руки', placeholder: 'Длинные пальцы, сильные кисти…' },
+  { id: 'legs', label: 'Ноги', placeholder: 'Стройные, мускулистые…' },
+];
+
+export function createDefaultBodyMeasurementZones(): BodyMeasurementZone[] {
+  return DEFAULT_BODY_MEASUREMENT_ZONES.map((z) => ({
+    id: z.id,
+    label: z.label,
+    value: '',
+  }));
+}
+
+export function sanitizeIsVirgin(raw: unknown): boolean | undefined {
+  if (typeof raw === 'boolean') return raw;
+  return undefined;
+}
+
+export function sanitizePartnersCount(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.round(raw);
+  }
+  return undefined;
+}
+
+export function sanitizeBodyMeasurements(raw: unknown): BodyMeasurements | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const str = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.trim() ? v.trim() : undefined;
+  const zones: BodyMeasurementZone[] | undefined = Array.isArray(rec.zones)
+    ? rec.zones
+        .filter((z): z is Record<string, unknown> => typeof z === 'object' && z !== null && !Array.isArray(z))
+        .map((z, idx): BodyMeasurementZone | null => {
+          const label = typeof z.label === 'string' ? z.label.trim() : '';
+          if (!label) return null;
+          return {
+            id: typeof z.id === 'string' && z.id.trim() ? z.id.trim() : `bm_${idx}`,
+            label,
+            value: typeof z.value === 'string' ? z.value : '',
+            note: str(z.note),
+            isCustom: typeof z.isCustom === 'boolean' ? z.isCustom : undefined,
+            isSecret: typeof z.isSecret === 'boolean' ? z.isSecret : undefined,
+          };
+        })
+        .filter((z): z is BodyMeasurementZone => z !== null)
+    : undefined;
+
+  const result: BodyMeasurements = {
+    chest: str(rec.chest),
+    glutesHips: str(rec.glutesHips),
+    intimate: str(rec.intimate),
+    intimateNote: str(rec.intimateNote),
+    isSecret: typeof rec.isSecret === 'boolean' ? rec.isSecret : undefined,
+    zones: zones && zones.length > 0 ? zones : undefined,
+  };
+  if (
+    !result.chest &&
+    !result.glutesHips &&
+    !result.intimate &&
+    !result.intimateNote &&
+    !result.isSecret &&
+    (!result.zones || result.zones.length === 0)
+  ) {
+    return undefined;
+  }
+  return result;
+}
+
+export function formatSexualLifeSummary(
+  profile: {
+    isVirgin?: boolean;
+    partnersCount?: number;
+    sexualHistoryNote?: string;
+    sexualHistorySecret?: boolean;
+    bodyMeasurements?: BodyMeasurements;
+  },
+  options?: { hideSecret?: boolean },
+): string[] {
+  const parts: string[] = [];
+  const hideSecret = options?.hideSecret === true;
+
+  if (!(hideSecret && profile.sexualHistorySecret)) {
+    const secretTag = profile.sexualHistorySecret ? ' [тайно]' : '';
+    if (profile.isVirgin === true) parts.push(`девственность: да${secretTag}`);
+    else if (profile.isVirgin === false) parts.push(`девственность: нет${secretTag}`);
+    if (typeof profile.partnersCount === 'number') {
+      parts.push(`партнёров: ${profile.partnersCount}${secretTag}`);
+    }
+    if (profile.sexualHistoryNote?.trim()) {
+      parts.push(`опыт: ${profile.sexualHistoryNote.trim()}${secretTag}`);
+    }
+  }
+
+  const bm = profile.bodyMeasurements;
+  if (bm && !(hideSecret && bm.isSecret)) {
+    const bmSecretTag = bm.isSecret ? ' [тайно]' : '';
+    const bParts: string[] = [];
+    if (bm.chest?.trim()) bParts.push(`грудь: ${bm.chest.trim()}`);
+    if (bm.glutesHips?.trim()) bParts.push(`ягодицы/бёдра: ${bm.glutesHips.trim()}`);
+    if (bm.intimate?.trim()) bParts.push(`интимная зона: ${bm.intimate.trim()}`);
+    if (bm.intimateNote?.trim()) bParts.push(`(${bm.intimateNote.trim()})`);
+    const zoneBits = (bm.zones ?? [])
+      .filter((z) => !(hideSecret && z.isSecret) && z.value.trim())
+      .map((z) => `${z.label}: ${z.value.trim()}${z.isSecret ? ' [тайно]' : ''}`);
+    if (zoneBits.length > 0) bParts.push(...zoneBits);
+    if (bParts.length > 0) {
+      parts.push(`параметры тела${bmSecretTag}: ${bParts.join(', ')}`);
+    }
+  }
+
+  return parts;
 }

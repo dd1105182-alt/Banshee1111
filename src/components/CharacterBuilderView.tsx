@@ -36,6 +36,7 @@ import { AvatarUploader } from './shared/AvatarUploader.tsx';
 import { GmReviewBadge } from './shared/CustomEntityHelpers.tsx';
 import { CustomGearEditor } from './CustomGearEditor.tsx';
 import { CustomResourceEditor } from './CustomResourceEditor.tsx';
+import { IntimateBodyBlock } from './IntimateBodyBlock.tsx';
 import { NewAbilityModal } from './NewAbilityModal.tsx';
 import {
   CollapsibleModulesPanel,
@@ -587,6 +588,16 @@ export function CharacterBuilderView({
                 className="w-full px-3.5 py-2.5 text-sm rounded-lg bg-elevated border border-hairline text-primary focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
+            <IntimateBodyBlock
+              value={{
+                isVirgin: draft.isVirgin,
+                partnersCount: draft.partnersCount,
+                sexualHistoryNote: draft.sexualHistoryNote,
+                sexualHistorySecret: draft.sexualHistorySecret,
+                bodyMeasurements: draft.bodyMeasurements,
+              }}
+              onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
+            />
           </div>
         )}
 

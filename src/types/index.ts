@@ -405,12 +405,35 @@ export interface CharacterProfile {
   libidoLevel?: number; // 0..100
   fetishes?: string[];
   bodySensitivity?: BodySensitivityZone[];
+  isVirgin?: boolean;
+  partnersCount?: number;
+  sexualHistoryNote?: string;
+  sexualHistorySecret?: boolean;
+  bodyMeasurements?: BodyMeasurements;
   relations?: CharacterRelation[];
   family?: FamilyRelation[];
   schedule?: ScheduleSlot[];
   goals?: NpcGoal[];
   wounds?: WoundEntry[];
   manualOverrides?: Record<string, boolean>;
+}
+
+export interface BodyMeasurementZone {
+  id: string;
+  label: string;
+  value: string;
+  note?: string;
+  isCustom?: boolean;
+  isSecret?: boolean;
+}
+
+export interface BodyMeasurements {
+  chest?: string;
+  glutesHips?: string;
+  intimate?: string;
+  intimateNote?: string;
+  isSecret?: boolean;
+  zones?: BodyMeasurementZone[];
 }
 
 export type ActionMode = 'action' | 'private' | 'ooc';

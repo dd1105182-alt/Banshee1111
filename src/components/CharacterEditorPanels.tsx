@@ -28,6 +28,7 @@ import { getSocialReactionProfile } from '../services/worldSwitches.ts';
 import type { CustomParamContext } from '../services/worldParamReview.ts';
 import { AvatarUploader } from './shared/AvatarUploader.tsx';
 import { CustomResourceEditor } from './CustomResourceEditor.tsx';
+import { IntimateBodyBlock } from './IntimateBodyBlock.tsx';
 import {
   DAMAGE_TYPE_PRESETS,
   INSTRUCTION_AGENT_LABELS,
@@ -771,6 +772,21 @@ export function CharacterFullEditor({
                 </div>
               );
             })()}
+
+            {/* Sexual Life & Body Measurements (Hero & NPC) */}
+            <IntimateBodyBlock
+              value={character}
+              gender={character.gender}
+              locks={character.manualOverrides}
+              onToggleLock={(key) => {
+                const nextLocks = {
+                  ...(character.manualOverrides ?? {}),
+                  [key]: !character.manualOverrides?.[key],
+                };
+                update({ manualOverrides: nextLocks });
+              }}
+              onChange={(patch) => update(patch)}
+            />
 
             {/* Body Sensitivity Zones */}
             {(() => {

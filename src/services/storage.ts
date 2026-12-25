@@ -13,7 +13,13 @@ import { INITIAL_STATE } from '../data/seedState.ts';
 import { migrateWorldSchema } from './worlds.ts';
 import { isSafeAvatarUrl } from './avatar.ts';
 import { sanitizeWorldRealism } from './worldSwitches.ts';
-import { sanitizeBodySensitivity, sanitizeMaritalStatus } from '../data/fetishCatalog.ts';
+import {
+  sanitizeBodyMeasurements,
+  sanitizeBodySensitivity,
+  sanitizeIsVirgin,
+  sanitizeMaritalStatus,
+  sanitizePartnersCount,
+} from '../data/fetishCatalog.ts';
 
 const STORAGE_KEY = 'banshee_chronicle_state_v1';
 const CORRUPT_BACKUP_KEY = 'banshee_chronicle_corrupt_backup_v1';
@@ -318,6 +324,15 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
       ? raw.fetishes.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
       : undefined,
     bodySensitivity: sanitizeBodySensitivity(raw.bodySensitivity),
+    isVirgin: sanitizeIsVirgin(raw.isVirgin),
+    partnersCount: sanitizePartnersCount(raw.partnersCount),
+    sexualHistoryNote:
+      typeof raw.sexualHistoryNote === 'string' && raw.sexualHistoryNote.trim()
+        ? raw.sexualHistoryNote.trim()
+        : undefined,
+    sexualHistorySecret:
+      typeof raw.sexualHistorySecret === 'boolean' ? raw.sexualHistorySecret : undefined,
+    bodyMeasurements: sanitizeBodyMeasurements(raw.bodyMeasurements),
     relations: Array.isArray(raw.relations)
       ? raw.relations
           .filter(isRecord)

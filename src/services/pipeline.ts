@@ -1,6 +1,7 @@
 import type {
   ActionMode,
   ApiSettings,
+  BodyMeasurements,
   Campaign,
   CharacterProfile,
   CompressionLevel,
@@ -24,6 +25,11 @@ import type {
 } from '../types/index.ts';
 import { WORLD_IMAGES } from '../data/worlds.ts';
 import { formatActiveWorldRulesPrompt } from '../data/worldModules.ts';
+import {
+  sanitizeBodyMeasurements,
+  sanitizeIsVirgin,
+  sanitizePartnersCount,
+} from '../data/fetishCatalog.ts';
 import {
   consumeInstructionsAfterEvent,
   formatActiveInstructionsForPrompt,
@@ -1583,6 +1589,11 @@ export interface BuilderDraft {
   mercyChance?: number;
   gachaSystem?: boolean;
   antiMetagame?: boolean;
+  isVirgin?: boolean;
+  partnersCount?: number;
+  sexualHistoryNote?: string;
+  sexualHistorySecret?: boolean;
+  bodyMeasurements?: BodyMeasurements;
 }
 
 export function createCampaignFromBuilder(
@@ -1647,6 +1658,11 @@ export function createCampaignFromBuilder(
     resources: heroResources,
     techniques: selectedTechniques,
     effects: (world.startingEffects ?? []).map((e) => ({ ...e })),
+    isVirgin: sanitizeIsVirgin(draft.isVirgin),
+    partnersCount: sanitizePartnersCount(draft.partnersCount),
+    sexualHistoryNote: draft.sexualHistoryNote?.trim() || undefined,
+    sexualHistorySecret: draft.sexualHistorySecret || undefined,
+    bodyMeasurements: sanitizeBodyMeasurements(draft.bodyMeasurements),
     alive: true,
   };
 
