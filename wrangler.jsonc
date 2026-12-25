@@ -1,0 +1,9 @@
+{
+  "name": "my-rpg-site",
+  "main": "./worker.js",
+  "compatibility_date": "2026-12-24",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS"
+  }
+}
