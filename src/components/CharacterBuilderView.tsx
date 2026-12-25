@@ -101,9 +101,13 @@ export function CharacterBuilderView({
     });
 
     const equipment: Partial<Record<EquipmentSlotKey, string>> = {};
+    const customEquipment: Partial<Record<EquipmentSlotKey, EquipmentItem>> = {};
     EQUIPMENT_SLOTS.forEach((slot) => {
       const first = world.equipmentOptions[slot.key]?.[0];
-      if (first) equipment[slot.key] = first.id;
+      if (first) {
+        equipment[slot.key] = first.id;
+        customEquipment[slot.key] = { ...first };
+      }
     });
 
     const resources: Record<string, number> = {};
@@ -122,7 +126,7 @@ export function CharacterBuilderView({
       stats,
       skills,
       equipment,
-      customEquipment: {},
+      customEquipment,
       customInventory: [],
       resources,
       customResources: world.resources.map((r) => ({
@@ -235,17 +239,13 @@ export function CharacterBuilderView({
   const effectiveEquipmentMap: Partial<Record<EquipmentSlotKey, EquipmentItem>> = useMemo(() => {
     const merged: Partial<Record<EquipmentSlotKey, EquipmentItem>> = {};
     for (const slot of EQUIPMENT_SLOTS) {
-      const customItem = draft.customEquipment?.[slot.key];
-      if (customItem) {
-        merged[slot.key] = customItem;
-      } else {
-        const presetId = draft.equipment[slot.key];
-        const found = world.equipmentOptions[slot.key]?.find((i) => i.id === presetId);
-        if (found) merged[slot.key] = found;
+      const item = draft.customEquipment?.[slot.key];
+      if (item) {
+        merged[slot.key] = item;
       }
     }
     return merged;
-  }, [draft.customEquipment, draft.equipment, world.equipmentOptions]);
+  }, [draft.customEquipment]);
 
   const builderResources: ResourceState[] = useMemo(
     () =>
@@ -917,6 +917,9 @@ export function CharacterBuilderView({
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {EQUIPMENT_SLOTS.map((slot) => {
                   const options = world.equipmentOptions[slot.key] ?? [];
+                  const currentItem = effectiveEquipmentMap[slot.key];
+                  const isCustomSelected =
+                    Boolean(currentItem) && !options.some((opt) => opt.id === currentItem?.id);
                   return (
                     <div key={slot.key} className="space-y-1.5">
                       <label className="block text-xs text-secondary" htmlFor={`slot-${slot.key}`}>
@@ -924,20 +927,35 @@ export function CharacterBuilderView({
                       </label>
                       <select
                         id={`slot-${slot.key}`}
-                        value={draft.equipment[slot.key] ?? ''}
-                        onChange={(e) =>
+                        value={currentItem?.id ?? ''}
+                        onChange={(e) => {
+                          const selectedId = e.target.value;
                           setDraft((prev) => {
+                            const nextEq = { ...prev.equipment };
                             const nextCustomEq = { ...(prev.customEquipment ?? {}) };
-                            delete nextCustomEq[slot.key];
+                            if (!selectedId) {
+                              delete nextEq[slot.key];
+                              delete nextCustomEq[slot.key];
+                            } else {
+                              const found = options.find((opt) => opt.id === selectedId);
+                              if (found) {
+                                nextEq[slot.key] = found.id;
+                                nextCustomEq[slot.key] = { ...found };
+                              }
+                            }
                             return {
                               ...prev,
-                              equipment: { ...prev.equipment, [slot.key]: e.target.value },
+                              equipment: nextEq,
                               customEquipment: nextCustomEq,
                             };
-                          })
-                        }
+                          });
+                        }}
                         className="w-full px-3 py-2 text-xs rounded-lg bg-elevated border border-hairline text-primary focus:outline-none focus:border-[var(--accent)]"
                       >
+                        <option value="">— Пусто —</option>
+                        {isCustomSelected && currentItem && (
+                          <option value={currentItem.id}>{currentItem.name} (свой)</option>
+                        )}
                         {options.map((opt) => (
                           <option key={opt.id} value={opt.id}>
                             {opt.name}
@@ -959,11 +977,22 @@ export function CharacterBuilderView({
                 reviewContext={reviewContext}
                 heading="Свои предметы и инвентарь"
                 onChange={({ equipment, inventory }) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    customEquipment: equipment,
-                    customInventory: inventory,
-                  }))
+                  setDraft((prev) => {
+                    const nextEq: Partial<Record<EquipmentSlotKey, string>> = {};
+                    EQUIPMENT_SLOTS.forEach((slot) => {
+                      const item = equipment[slot.key];
+                      const options = world.equipmentOptions[slot.key] ?? [];
+                      if (item && options.some((opt) => opt.id === item.id)) {
+                        nextEq[slot.key] = item.id;
+                      }
+                    });
+                    return {
+                      ...prev,
+                      equipment: nextEq,
+                      customEquipment: equipment,
+                      customInventory: inventory,
+                    };
+                  })
                 }
               />
             </div>

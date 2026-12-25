@@ -1603,15 +1603,16 @@ export function createCampaignFromBuilder(
   const now = new Date().toISOString();
   const id = makeId('cmp');
   const eqMap: CharacterProfile['equipment'] = {};
-  (Object.keys(draft.equipment) as EquipmentSlotKey[]).forEach((slot) => {
-    const itemId = draft.equipment[slot];
-    const found = world.equipmentOptions[slot]?.find((i) => i.id === itemId);
-    if (found) eqMap[slot] = found;
-  });
-  if (draft.customEquipment) {
+  if (draft.customEquipment !== undefined) {
     (Object.keys(draft.customEquipment) as EquipmentSlotKey[]).forEach((slot) => {
       const customItem = draft.customEquipment?.[slot];
-      if (customItem) eqMap[slot] = customItem;
+      if (customItem) eqMap[slot] = { ...customItem };
+    });
+  } else {
+    (Object.keys(draft.equipment) as EquipmentSlotKey[]).forEach((slot) => {
+      const itemId = draft.equipment[slot];
+      const found = world.equipmentOptions[slot]?.find((i) => i.id === itemId);
+      if (found) eqMap[slot] = { ...found };
     });
   }
 
