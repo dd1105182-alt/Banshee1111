@@ -27,6 +27,7 @@ import { getCharacterAvatar } from '../services/avatar.ts';
 import { getSocialReactionProfile } from '../services/worldSwitches.ts';
 import type { CustomParamContext } from '../services/worldParamReview.ts';
 import { AvatarUploader } from './shared/AvatarUploader.tsx';
+import { RaceSelector } from './shared/RaceSelector.tsx';
 import { CustomResourceEditor } from './CustomResourceEditor.tsx';
 import { IntimateBodyBlock } from './IntimateBodyBlock.tsx';
 import {
@@ -289,16 +290,14 @@ export function CharacterFullEditor({
           />
         </label>
 
-        <label className="space-y-1 block sm:col-span-1 lg:col-span-1">
-          <span className="text-muted">Раса</span>
-          <input
-            type="text"
+        <div className="sm:col-span-1 lg:col-span-1">
+          <RaceSelector
+            key={character.id}
+            label="Раса"
             value={character.species ?? ''}
-            onChange={(e) => update({ species: e.target.value })}
-            placeholder="Человек, эльф, автоматоны…"
-            className="w-full px-3 py-2 rounded-lg bg-elevated border border-hairline text-primary"
+            onChange={(next) => update({ species: next })}
           />
-        </label>
+        </div>
         <label className="space-y-1 block sm:col-span-1 lg:col-span-2">
           <span className="text-muted">Подвид / происхождение</span>
           <input

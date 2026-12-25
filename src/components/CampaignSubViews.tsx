@@ -557,6 +557,7 @@ export function CharactersTab({
                   <p className="text-sm font-medium text-primary truncate">{char.name}</p>
                   <p className="text-xs text-muted truncate">
                     {char.isPlayer ? 'Игрок' : 'NPC'}
+                    {char.species?.trim() ? ` · ${char.species.trim()}` : ''}
                     <span className="mx-1.5" aria-hidden="true">·</span>
                     {char.inScene ? 'в сцене' : 'за кадром'}
                   </p>
@@ -572,7 +573,10 @@ export function CharactersTab({
                   <SafePortrait src={getCharacterAvatar(active)} alt={active.name} name={active.name} className="w-20 h-20" />
                   <div>
                     <h2 className="font-display text-3xl font-semibold text-primary">{active.name}</h2>
-                    <p className="text-sm text-secondary">{active.title}</p>
+                    <p className="text-sm text-secondary">
+                      {active.title}
+                      {active.species?.trim() ? ` · ${active.species.trim()}` : ''}
+                    </p>
                     <p className="mt-1 text-xs text-muted">
                       Состояние: {WOUND_LABELS[active.wound]}
                       {active.relationship ? ` · ${active.relationship}` : ''}

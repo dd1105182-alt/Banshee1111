@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Download,
+  FileJson,
   Loader2,
   Pencil,
   Plus,
@@ -10,6 +12,8 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
   EQUIPMENT_SLOTS,
@@ -31,8 +35,13 @@ import {
   reviewCustomWorldParamWithGm,
   type CustomParamContext,
 } from '../services/worldParamReview.ts';
+import {
+  downloadCharacterTemplateJson,
+  parseCharacterDraftFromJson,
+} from '../services/characterJsonImport.ts';
 import { SafePortrait } from './shared/AvatarFallback.tsx';
 import { AvatarUploader } from './shared/AvatarUploader.tsx';
+import { RaceSelector } from './shared/RaceSelector.tsx';
 import { GmReviewBadge } from './shared/CustomEntityHelpers.tsx';
 import { CustomGearEditor } from './CustomGearEditor.tsx';
 import { CustomResourceEditor } from './CustomResourceEditor.tsx';
@@ -155,6 +164,49 @@ export function CharacterBuilderView({
       antiMetagame: world.defaultModules?.worldRuleToggles?.antiMetagame ?? true,
     };
   });
+
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [jsonPasteOpen, setJsonPasteOpen] = useState(false);
+  const [jsonPasteText, setJsonPasteText] = useState('');
+  const [jsonNotice, setJsonNotice] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+    warnings?: string[];
+  } | null>(null);
+
+  const applyJsonText = (text: string) => {
+    const result = parseCharacterDraftFromJson(text, world, draft);
+    if (!result.ok) {
+      setJsonNotice({ type: 'error', text: result.error });
+      return;
+    }
+    setDraft(result.draft);
+    if (Object.keys(result.customSelectedKeys).length > 0) {
+      setCustomSelected((prev) => ({ ...prev, ...result.customSelectedKeys }));
+    }
+    setJsonNotice({
+      type: 'ok',
+      text: result.summary,
+      warnings: result.warnings.length > 0 ? result.warnings : undefined,
+    });
+    setJsonPasteOpen(false);
+    setJsonPasteText('');
+  };
+
+  const handleJsonFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const content = await file.text();
+      applyJsonText(content);
+    } catch {
+      setJsonNotice({
+        type: 'error',
+        text: 'Не удалось прочитать выбранный файл. Проверьте, что это текстовый JSON-файл.',
+      });
+    }
+  };
 
   const statsSpent = world.stats.reduce(
     (sum, s) => sum + ((draft.stats[s.key] ?? s.defaultValue) - s.defaultValue),
@@ -470,6 +522,108 @@ export function CharacterBuilderView({
         ))}
       </div>
 
+      {/* JSON template download & import bar */}
+      <div className="p-3.5 rounded-xl bg-surface border border-hairline space-y-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 text-secondary">
+            <FileJson className="w-4 h-4 text-accent shrink-0" />
+            <span>Быстрое заполнение черновика через JSON</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={jsonFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleJsonFileChange(e)}
+              className="hidden"
+              aria-label="Файл JSON персонажа"
+            />
+            <button
+              type="button"
+              onClick={() => downloadCharacterTemplateJson(world)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-elevated hover:bg-theme-hover text-primary"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Скачать пример JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => jsonFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent font-medium"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Загрузить JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => setJsonPasteOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-elevated hover:bg-theme-hover text-secondary hover:text-primary"
+            >
+              {jsonPasteOpen ? 'Скрыть поле JSON' : 'Вставить JSON'}
+            </button>
+          </div>
+        </div>
+
+        {jsonPasteOpen && (
+          <div className="space-y-2 pt-2 border-t border-hairline">
+            <textarea
+              rows={6}
+              value={jsonPasteText}
+              onChange={(e) => setJsonPasteText(e.target.value)}
+              placeholder='Вставьте JSON-объект листа персонажа, например: { "name": "Кайра", "stats": { ... }, "inventory": [ ... ] }'
+              className="w-full px-3 py-2 rounded-lg bg-elevated border border-hairline text-primary font-mono-data text-[11px] focus:outline-none focus:border-[var(--accent)]"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setJsonPasteOpen(false);
+                  setJsonPasteText('');
+                }}
+                className="px-3 py-1.5 rounded-lg border border-hairline bg-elevated text-secondary hover:text-primary"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={() => applyJsonText(jsonPasteText)}
+                className="px-3 py-1.5 rounded-lg bg-accent font-medium"
+              >
+                Применить JSON
+              </button>
+            </div>
+          </div>
+        )}
+
+        {jsonNotice && (
+          <div
+            className={`p-2.5 rounded-lg border flex items-start justify-between gap-2 ${
+              jsonNotice.type === 'error'
+                ? 'border-[var(--danger)] bg-elevated text-danger'
+                : 'border-[var(--ok)] bg-elevated text-ok'
+            }`}
+            role="status"
+          >
+            <div className="space-y-1 min-w-0">
+              <p>{jsonNotice.text}</p>
+              {jsonNotice.warnings && jsonNotice.warnings.length > 0 && (
+                <p className="text-[11px] text-secondary">
+                  Предупреждения: {jsonNotice.warnings.join(' ')}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setJsonNotice(null)}
+              className="p-0.5 text-muted hover:text-primary shrink-0"
+              aria-label="Скрыть уведомление"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* Step Content */}
       <div className="bg-surface border border-hairline rounded-2xl p-6 sm:p-8 min-h-[380px]">
         {step === 0 && (
@@ -501,6 +655,13 @@ export function CharacterBuilderView({
                   className="w-full px-3.5 py-2.5 text-sm rounded-lg bg-elevated border border-hairline text-primary focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
+              <RaceSelector
+                id="hero-race"
+                label="Раса"
+                value={draft.race ?? ''}
+                onChange={(next) => setDraft({ ...draft, race: next })}
+                inputClassName="w-full px-3.5 py-2.5 text-sm rounded-lg bg-elevated border border-hairline text-primary focus:outline-none focus:border-[var(--accent)]"
+              />
               <div>
                 <span className="block text-xs text-secondary mb-2">Выбор готового портрета</span>
                 <div className="flex flex-wrap gap-3">
@@ -1196,6 +1357,12 @@ export function CharacterBuilderView({
                 </h2>
                 <p className="text-sm text-secondary">
                   {draft.title.trim() || 'Путник'}
+                  {draft.race?.trim() && (
+                    <>
+                      <span className="mx-2" aria-hidden="true">·</span>
+                      <span className="text-primary">{draft.race.trim()}</span>
+                    </>
+                  )}
                   <span className="mx-2" aria-hidden="true">·</span>
                   {world.title}
                 </p>

@@ -267,7 +267,12 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
         : undefined,
     gender: typeof raw.gender === 'string' ? raw.gender : undefined,
     birthDate: typeof raw.birthDate === 'string' ? raw.birthDate : undefined,
-    species: typeof raw.species === 'string' ? raw.species : undefined,
+    species:
+      typeof raw.species === 'string' && raw.species.trim()
+        ? raw.species
+        : typeof raw.race === 'string' && raw.race.trim()
+          ? raw.race
+          : undefined,
     subspecies: typeof raw.subspecies === 'string' ? raw.subspecies : undefined,
     count: typeof raw.count === 'number' && Number.isFinite(raw.count) ? Math.max(1, Math.round(raw.count)) : undefined,
     speechStyle: typeof raw.speechStyle === 'string' ? raw.speechStyle : undefined,

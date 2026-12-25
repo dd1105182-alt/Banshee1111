@@ -529,10 +529,70 @@ export function buildGmContext(
     return `- [${d.status}] «${d.title}»${d.chosenDirectionLabel ? ` · выбор: ${d.chosenDirectionLabel}` : ''} · последствия: ${cons}`;
   });
 
+  const hero = campaign.characters.find((c) => c.isPlayer);
+  const heroSheetBlock = (() => {
+    if (!hero) return '';
+    const statsLine = Object.entries(hero.stats ?? {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join(', ');
+    const skillsLine = Object.entries(hero.skills ?? {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join(', ');
+    const resLine = hero.resources
+      .map((res) => `${res.name} (${res.key}): ${res.value}/${res.max}${res.unit ? ` ${res.unit}` : ''}`)
+      .join(', ');
+    const techLine = hero.techniques
+      .map((t) => `${t.name} [id=${t.id}]`)
+      .join(', ');
+    const equipEntries = Object.entries(hero.equipment ?? {})
+      .filter((entry): entry is [string, NonNullable<typeof entry[1]>] => Boolean(entry[1]))
+      .map(
+        ([slot, item]) =>
+          `${slot}: «${item.name}» [id=${item.id}, qty=${item.quantity ?? 1}${item.modifier ? `, ${item.modifier}` : ''}]`,
+      );
+    const invEntries = hero.inventory.map(
+      (item) =>
+        `«${item.name}» [id=${item.id}, qty=${item.quantity ?? 1}, slot=${item.slot}${item.modifier ? `, ${item.modifier}` : ''}]`,
+    );
+    const lines: string[] = [
+      `ЛИСТ ГЕРОЯ (id=${hero.id}):`,
+      `- Имя: ${hero.name} · Титул/класс: ${hero.title} · Раса: ${hero.species?.trim() || 'не указана'} · Состояние: ${hero.wound}.`,
+      statsLine ? `- Характеристики: ${statsLine}.` : '',
+      skillsLine ? `- Навыки: ${skillsLine}.` : '',
+      resLine ? `- Ресурсы / HP: ${resLine}.` : '',
+      techLine ? `- Умения/приёмы: ${techLine}.` : '',
+      `- Экипировка (${equipEntries.length}): ${equipEntries.length > 0 ? equipEntries.join('; ') : 'пусто'}.`,
+      `- Инвентарь (${invEntries.length}): ${invEntries.length > 0 ? invEntries.join('; ') : 'пусто'}.`,
+      hero.notes?.trim() ? `- Заметки героя: ${hero.notes.trim().slice(0, 400)}` : '',
+    ];
+    return lines.filter(Boolean).join('\n');
+  })();
+
+  const npcLines = campaign.characters
+    .filter((c) => !c.isPlayer && c.alive)
+    .slice(0, 20)
+    .map(
+      (c) =>
+        `- ${c.name} [id=${c.id}] (${c.title}${c.species?.trim() ? `, ${c.species.trim()}` : ''}, ${c.inScene ? 'в сцене' : 'вне сцены'})`,
+    );
+
+  const locationLines = campaign.locations.slice(0, 20).map(
+    (loc) =>
+      `- ${loc.name} [id=${loc.id}]${loc.id === campaign.currentLocationId ? ' ← текущая' : ''}: ${loc.description.slice(0, 100)}`,
+  );
+
+  const questLines = campaign.quests.slice(0, 15).map(
+    (q) => `- [${q.status}] «${q.title}» [id=${q.id}] — ${q.progress.slice(0, 120)}`,
+  );
+
   const promptBlock = [
     STRICT_NON_COERCION_SAFETY_RULE,
     'ЕДИНЫЙ КОНТЕКСТ ВЕДУЩЕГО (gmContext):',
     `Модули: ${moduleSummary}.`,
+    heroSheetBlock,
+    npcLines.length > 0 ? `NPC в мире:\n${npcLines.join('\n')}` : '',
+    locationLines.length > 0 ? `Локации мира:\n${locationLines.join('\n')}` : '',
+    questLines.length > 0 ? `Квесты / журнал:\n${questLines.join('\n')}` : '',
     `Расширенные модули отношений: нездоровая любовь ${r.unhealthyLoveEnabled ? `вкл (${r.unhealthyLoveChance}%)` : 'выкл'} · каталог фетишей ${r.fetishesEnabled ? `вкл (${r.fetishCatalog.length})` : 'выкл'} · потребность в сексе (только NPC) ${r.libidoEnabled ? 'вкл' : 'выкл'} · сложный выбор ${r.hardChoicesEnabled ? `вкл (${r.hardChoicesFrequency}, пауза ${hardCooldown.waitTurns} х.)` : 'выкл'}.`,
     manualOverridesLocked.length > 0
       ? `ЗАЩИЩЁННЫЕ РУЧНЫЕ ПРАВКИ ГМ (не перезаписывать без разрешения): ${manualOverridesLocked.slice(0, 16).join(', ')}.`

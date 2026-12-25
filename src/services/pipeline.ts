@@ -1381,11 +1381,21 @@ export async function runGmChatReply(
               text = rec.reply.trim();
             } else if (typeof rec.narrative === 'string' && rec.narrative.trim()) {
               text = rec.narrative.trim();
+            } else if (typeof rec.message === 'string' && rec.message.trim()) {
+              text = rec.message.trim();
+            } else if (fenced) {
+              // Strip fenced JSON command block when prose surrounds it
+              const stripped = res.text.replace(fenced[0], '').trim();
+              if (stripped) text = stripped;
             }
             if (rec.gmOperations !== undefined) {
               rawOps = rec.gmOperations;
             } else if (rec.operations !== undefined) {
               rawOps = rec.operations;
+            } else if (rec.actions !== undefined) {
+              rawOps = rec.actions;
+            } else if (rec.action !== undefined) {
+              rawOps = Array.isArray(rec.action) ? rec.action : [rec.action];
             }
           }
         } catch {
@@ -1562,6 +1572,7 @@ export function rebuildWorldState(campaign: Campaign): {
 export interface BuilderDraft {
   name: string;
   title: string;
+  race?: string;
   bio: string;
   personality: string;
   appearance: string;
@@ -1637,6 +1648,7 @@ export function createCampaignFromBuilder(
     id: makeId('hero'),
     name: draft.name.trim() || 'Безымянный странник',
     title: draft.title.trim() || 'Путник',
+    species: draft.race?.trim() || undefined,
     isPlayer: true,
     role: 'player',
     inParty: true,

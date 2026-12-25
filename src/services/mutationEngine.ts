@@ -160,9 +160,13 @@ export const GM_CONTROL_MODE_LABELS: Record<GmControlMode, string> = {
 };
 
 export const GM_OPERATIONS_PROMPT_SPEC = [
-  'Для точечных правок игрового состояния ты можешь добавить в JSON поле "gmOperations": [...].',
+  'Для прямых правок игрового состояния добавь в JSON поле "gmOperations": [...] (также поддерживаются ключи "operations" / "actions").',
   'Допустимые типы операций: character.upsert, character.archive, character.ability, character.effect, character.inventory, character.resource, quest.upsert, quest.archive, faction.upsert, calendar.update, calendar.event, memory.upsert, memory.delete, lore.upsert, map.move, map.location, scene.update, module.update, template.upsert, abilityCatalog.upsert, effectCatalog.upsert, offscreen.upsert, pact.upsert, romance.update, rumor.upsert, rumor.delete.',
   'Формат элемента: {"type": "...", "target": "имя или id", "summary": "краткое описание", "payload": {...}}.',
+  'Примеры:',
+  '- Инвентарь (по id или name; поддерживает action: add|update|remove|equip|unequip и quantity/delta): {"type":"character.inventory","target":"hero","summary":"-1 Зелье","payload":{"action":"remove","id":"item_1","name":"Зелье лечения","quantity":1}}.',
+  '- Персонаж (race/species, title, stats, skills, resources, notes, bio): {"type":"character.upsert","target":"hero","summary":"Раса и HP","payload":{"race":"Эльф","stats":{"strength":5},"resources":{"hp":8},"notes":"Новая заметка"}}.',
+  '- Квест/журнал/NPC/локация: quest.upsert, memory.upsert, character.upsert (новый NPC), map.location.',
   'ЗАПРЕЩЕНО изменять API-ключи (BYOK), профили провайдеров, настройки прокси/безопасности, маршруты и код приложения (src/, server.ts, package.json) — такие операции отклоняются.',
 ].join('\n');
 
@@ -625,6 +629,17 @@ function applySingleOperation(
               ),
             }
           : existing.skills;
+        const nextResources = isRecord(p.resources)
+          ? existing.resources.map((res) => {
+              const incoming =
+                (p.resources as Record<string, unknown>)[res.key] ??
+                (p.resources as Record<string, unknown>)[res.name];
+              if (typeof incoming === 'number' && Number.isFinite(incoming)) {
+                return { ...res, value: Math.min(res.max, Math.max(res.min, Math.round(incoming))) };
+              }
+              return res;
+            })
+          : existing.resources;
         const updated: CharacterProfile = {
           ...existing,
           name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : existing.name,
@@ -637,6 +652,7 @@ function applySingleOperation(
           wound: nextWound,
           stats: nextStats,
           skills: nextSkills,
+          resources: nextResources,
           alive: typeof p.alive === 'boolean' ? p.alive : existing.alive,
           inScene: typeof p.inScene === 'boolean' ? p.inScene : existing.inScene,
           inParty: typeof p.inParty === 'boolean' ? p.inParty : existing.inParty,
@@ -647,7 +663,12 @@ function applySingleOperation(
               : existing.importance,
           gender: typeof p.gender === 'string' ? p.gender : existing.gender,
           birthDate: typeof p.birthDate === 'string' ? p.birthDate : existing.birthDate,
-          species: typeof p.species === 'string' ? p.species : existing.species,
+          species:
+            typeof p.species === 'string'
+              ? p.species
+              : typeof p.race === 'string'
+                ? p.race
+                : existing.species,
           subspecies: typeof p.subspecies === 'string' ? p.subspecies : existing.subspecies,
           count: typeof p.count === 'number' && Number.isFinite(p.count) ? Math.max(1, Math.round(p.count)) : existing.count,
           speechStyle: typeof p.speechStyle === 'string' ? p.speechStyle : existing.speechStyle,
@@ -846,7 +867,12 @@ function applySingleOperation(
             : undefined,
         gender: typeof p.gender === 'string' ? p.gender : undefined,
         birthDate: typeof p.birthDate === 'string' ? p.birthDate : undefined,
-        species: typeof p.species === 'string' ? p.species : undefined,
+        species:
+          typeof p.species === 'string'
+            ? p.species
+            : typeof p.race === 'string'
+              ? p.race
+              : undefined,
         subspecies: typeof p.subspecies === 'string' ? p.subspecies : undefined,
         count:
           typeof p.count === 'number' && Number.isFinite(p.count)
@@ -1130,14 +1156,66 @@ function applySingleOperation(
 
     case 'character.inventory': {
       const existing = findCharacter(campaign.characters, op.target) ?? campaign.characters.find((c) => c.isPlayer);
-      const name = typeof p.name === 'string' ? p.name.trim() : '';
-      if (!existing || !name) {
-        return { next: campaign, before: '—', after: 'без изменений' };
+      if (!existing) {
+        return { next: campaign, before: '—', after: 'персонаж не найден' };
       }
+      const itemId = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : '';
+      const rawName = typeof p.name === 'string' ? p.name.trim() : '';
+      const matchesItem = (it: { id: string; name: string }): boolean => {
+        if (itemId && it.id === itemId) return true;
+        if (rawName && it.name.toLowerCase() === rawName.toLowerCase()) return true;
+        return false;
+      };
+      const existingInv = existing.inventory.find(matchesItem);
+      const existingEqEntry = Object.entries(existing.equipment).find(([, eq]) => eq && matchesItem(eq));
+      const baseItem = existingInv ?? existingEqEntry?.[1];
+      const name = rawName || baseItem?.name || '';
+      if (!name) {
+        return { next: campaign, before: '—', after: 'без изменений (не указан предмет)' };
+      }
+      const rawQty =
+        typeof p.quantity === 'number' && Number.isFinite(p.quantity) ? Math.round(p.quantity) : undefined;
+      const rawDelta =
+        typeof p.delta === 'number' && Number.isFinite(p.delta) ? Math.round(p.delta) : undefined;
+
       if (p.action === 'remove') {
+        if (!baseItem) {
+          return { next: campaign, before: `«${name}» не найден`, after: 'без изменений' };
+        }
+        const curQty = Math.max(1, baseItem.quantity ?? 1);
+        const removeAmount =
+          rawDelta !== undefined && rawDelta < 0
+            ? Math.abs(rawDelta)
+            : rawQty !== undefined && rawQty > 0
+              ? rawQty
+              : curQty;
+        const remainingQty = curQty - removeAmount;
+        if (remainingQty > 0) {
+          const decremented = { ...baseItem, quantity: remainingQty };
+          return {
+            next: {
+              ...campaign,
+              characters: campaign.characters.map((c) =>
+                c.id === existing.id
+                  ? {
+                      ...c,
+                      inventory: existingInv
+                        ? c.inventory.map((i) => (i.id === existingInv.id ? decremented : i))
+                        : c.inventory,
+                      equipment: existingEqEntry
+                        ? { ...c.equipment, [existingEqEntry[0]]: decremented }
+                        : c.equipment,
+                    }
+                  : c,
+              ),
+            },
+            before: `«${baseItem.name}» ×${curQty}`,
+            after: `×${remainingQty} (-${removeAmount})`,
+          };
+        }
         const nextEquip = { ...existing.equipment };
         for (const [k, eq] of Object.entries(nextEquip)) {
-          if (eq && eq.name.toLowerCase() === name.toLowerCase()) {
+          if (eq && eq.id === baseItem.id) {
             delete nextEquip[k as EquipmentSlotKey];
           }
         }
@@ -1149,23 +1227,21 @@ function applySingleOperation(
                 ? {
                     ...c,
                     equipment: nextEquip,
-                    inventory: c.inventory.filter((i) => i.name.toLowerCase() !== name.toLowerCase()),
+                    inventory: c.inventory.filter((i) => i.id !== baseItem.id),
                   }
                 : c,
             ),
           },
-          before: `предмет «${name}»`,
+          before: `«${baseItem.name}» ×${curQty}`,
           after: 'удалён',
         };
       }
+
       if (p.action === 'unequip' || p.equip === false) {
-        const matchedSlot = Object.entries(existing.equipment).find(
-          ([, eq]) => eq && eq.name.toLowerCase() === name.toLowerCase(),
-        );
-        if (!matchedSlot) {
+        if (!existingEqEntry) {
           return { next: campaign, before: `«${name}» не надет`, after: 'без изменений' };
         }
-        const [slotKey, eqItem] = matchedSlot;
+        const [slotKey, eqItem] = existingEqEntry;
         const nextEquip = { ...existing.equipment };
         delete nextEquip[slotKey as EquipmentSlotKey];
         return {
@@ -1185,23 +1261,56 @@ function applySingleOperation(
           after: `снято в инвентарь`,
         };
       }
-      const existingInv = existing.inventory.find((i) => i.name.toLowerCase() === name.toLowerCase());
-      const existingEqEntry = Object.entries(existing.equipment).find(
-        ([, eq]) => eq && eq.name.toLowerCase() === name.toLowerCase(),
-      );
-      const baseItem = existingInv ?? existingEqEntry?.[1];
+
+      const prevQty = baseItem ? Math.max(1, baseItem.quantity ?? 1) : 0;
+      const computedQty =
+        rawDelta !== undefined
+          ? prevQty + rawDelta
+          : rawQty !== undefined
+            ? rawQty
+            : baseItem
+              ? prevQty
+              : 1;
+      if (baseItem && computedQty <= 0) {
+        const nextEquip = { ...existing.equipment };
+        if (existingEqEntry) delete nextEquip[existingEqEntry[0] as EquipmentSlotKey];
+        return {
+          next: {
+            ...campaign,
+            characters: campaign.characters.map((c) =>
+              c.id === existing.id
+                ? {
+                    ...c,
+                    equipment: nextEquip,
+                    inventory: c.inventory.filter((i) => i.id !== baseItem.id),
+                  }
+                : c,
+            ),
+          },
+          before: `«${baseItem.name}» ×${prevQty}`,
+          after: 'удалён',
+        };
+      }
+
       const slot: EquipmentSlotKey =
         typeof p.slot === 'string' && VALID_EQUIPMENT_SLOTS.has(p.slot as EquipmentSlotKey)
           ? (p.slot as EquipmentSlotKey)
           : baseItem?.slot ?? 'held';
+      const nextQty = Math.max(1, computedQty);
       const item = {
-        id: baseItem?.id ?? makeId('item'),
+        id: baseItem?.id ?? (itemId || makeId('item')),
         name,
         slot,
+        quantity: nextQty,
+        weight:
+          typeof p.weight === 'number' && Number.isFinite(p.weight) && p.weight >= 0
+            ? p.weight
+            : baseItem?.weight,
         description: typeof p.description === 'string' ? p.description : baseItem?.description ?? 'Получено по сюжету.',
         modifier: typeof p.modifier === 'string' ? p.modifier : baseItem?.modifier,
         damageModifiers: sanitizeDamageModifiers(p.damageModifiers) ?? baseItem?.damageModifiers,
         instructions: sanitizeInstructions(p.instructions, name) ?? baseItem?.instructions,
+        isCustom: baseItem?.isCustom ?? true,
       };
       const shouldEquip = p.equip === true || p.action === 'equip';
       if (shouldEquip) {
@@ -1231,7 +1340,9 @@ function applySingleOperation(
                   ...c,
                   inventory: existingInv
                     ? c.inventory.map((i) => (i.id === existingInv.id ? item : i))
-                    : [...c.inventory, item],
+                    : existingEqEntry
+                      ? c.inventory
+                      : [...c.inventory, item],
                   equipment: existingEqEntry
                     ? { ...c.equipment, [existingEqEntry[0]]: item }
                     : c.equipment,
@@ -1239,8 +1350,8 @@ function applySingleOperation(
               : c,
           ),
         },
-        before: baseItem ? `предмет «${baseItem.name}»` : `${existing.inventory.length} предм.`,
-        after: baseItem ? `обновлён «${name}»` : `добавлен «${name}»`,
+        before: baseItem ? `«${baseItem.name}» ×${prevQty}` : `${existing.inventory.length} предм.`,
+        after: baseItem ? `обновлён «${name}» ×${nextQty}` : `добавлен «${name}» ×${nextQty}`,
       };
     }
 
@@ -2665,10 +2776,14 @@ export function processGmOperationsPacket(
 
   let nextCampaign: Campaign = campaign;
   let overrideConflictCount = 0;
+  let appliedSummaries: string[] = [];
   if (toApply.length > 0) {
     const applied = applyGmOperations(nextCampaign, toApply, source);
     nextCampaign = applied.updated;
     overrideConflictCount = applied.conflicts.length;
+    appliedSummaries = applied.auditEntries
+      .slice(0, 3)
+      .map((entry) => `${entry.summary || entry.type}: ${entry.after}`);
   }
 
   const pendingAudit: GmAuditEntry[] = toQueue.map((op) => ({
@@ -2723,7 +2838,10 @@ export function processGmOperationsPacket(
   };
 
   const parts: string[] = [];
-  if (toApply.length > 0) parts.push(`применено правок: ${toApply.length}`);
+  if (toApply.length > 0) {
+    const detail = appliedSummaries.length > 0 ? ` (${appliedSummaries.join('; ')})` : '';
+    parts.push(`применено правок: ${toApply.length}${detail}`);
+  }
   if (overrideConflictCount > 0) parts.push(`конфликт с ручной правкой ГМ: ${overrideConflictCount}`);
   if (toQueue.length > 0) parts.push(`ожидает подтверждения: ${toQueue.length}`);
   if (rejected.length > 0) parts.push(`отклонено: ${rejected.length}`);
@@ -2733,7 +2851,7 @@ export function processGmOperationsPacket(
     appliedCount: toApply.length,
     pendingCount: toQueue.length,
     rejectedCount: rejected.length,
-    notice: parts.length > 0 ? `Пакет Ведущего: ${parts.join(' · ')}.` : undefined,
+    notice: parts.length > 0 ? `Мастер обновил: ${parts.join(' · ')}.` : undefined,
   };
 }
 
