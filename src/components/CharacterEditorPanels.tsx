@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Lock, Plus, Trash2, X } from 'lucide-react';
+import { Lock, Plus, Shield, ShieldOff, Trash2, X } from 'lucide-react';
 import type {
   AgentInstruction,
   ApiSettings,
@@ -47,6 +47,12 @@ import {
   getMaritalStatusLabel,
   sanitizeMaritalStatus,
 } from '../data/fetishCatalog.ts';
+import {
+  DEFAULT_STAT_TIERS,
+  describeTrustScore,
+  getEffectiveCreationSchema,
+  getStatMasteryInfo,
+} from '../services/creationSchema.ts';
 
 const FEELING_FACET_RE =
   /тепло|влечен|привязан|любит|влюб|искра|оберега|верен|зависим|созависим|манипуляц|качел|рабств|подчин|боит|ревн|не доверя|одержим/i;
@@ -97,6 +103,7 @@ function makeId(prefix: string): string {
 interface CharacterFullEditorProps {
   character: CharacterProfile;
   allCharacters: CharacterProfile[];
+  world?: WorldSchema;
   onChange: (next: CharacterProfile) => void;
   worldCruelty?: number;
   allowPhysiqueStatBonus?: boolean;
@@ -107,6 +114,7 @@ interface CharacterFullEditorProps {
 export function CharacterFullEditor({
   character,
   allCharacters,
+  world,
   onChange,
   worldCruelty = 25,
   allowPhysiqueStatBonus = false,
@@ -119,7 +127,10 @@ export function CharacterFullEditor({
   const [relFacets, setRelFacets] = useState<string[]>([]);
   const [relNote, setRelNote] = useState('');
   const [relIsSecret, setRelIsSecret] = useState(false);
+  const [relTrust, setRelTrust] = useState(0);
+  const [relLocked, setRelLocked] = useState(false);
   const [activeTagHint, setActiveTagHint] = useState<string | null>(null);
+  const creationSchema = world ? getEffectiveCreationSchema(world) : null;
 
   const [slotDays, setSlotDays] = useState<number[]>([0, 1, 2, 3, 4]);
   const [slotFrom, setSlotFrom] = useState(8);
@@ -164,11 +175,15 @@ export function CharacterFullEditor({
       facets: relFacets.slice(0, 3),
       note: relNote.trim() || undefined,
       isSecret: relIsSecret || undefined,
+      trust: Math.min(100, Math.max(-100, Math.round(relTrust))),
+      locked: relLocked || undefined,
     };
     update({ relations: [...relations, entry] });
     setRelFacets([]);
     setRelNote('');
     setRelIsSecret(false);
+    setRelTrust(0);
+    setRelLocked(false);
     setActiveTagHint(null);
   };
 
@@ -909,58 +924,120 @@ export function CharacterFullEditor({
           <div className="space-y-2">
             {relations.map((rel) => {
               const target = allCharacters.find((c) => c.id === rel.targetId);
+              const trustVal = Math.min(100, Math.max(-100, Math.round(rel.trust ?? 0)));
+              const trustLabel = describeTrustScore(trustVal);
               return (
                 <div
                   key={rel.id}
-                  className="p-3 rounded-lg bg-elevated border border-hairline flex items-start justify-between gap-2 text-xs"
+                  className="p-3 rounded-lg bg-elevated border border-hairline space-y-2 text-xs"
                 >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="font-medium text-primary">
-                        {target?.name ?? 'Неизвестный персонаж'}
-                      </p>
-                      {rel.isSecret && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-hairline text-[10px] text-muted">
-                          <Lock className="w-2.5 h-2.5" />
-                          Тайно
-                        </span>
-                      )}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-medium text-primary">
+                          {target?.name ?? 'Неизвестный персонаж'}
+                        </p>
+                        {rel.isSecret && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-hairline text-[10px] text-muted">
+                            <Lock className="w-2.5 h-2.5" />
+                            Тайно
+                          </span>
+                        )}
+                        {rel.locked && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[10px]">
+                            <Shield className="w-2.5 h-2.5" />
+                            ИИ-блок
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-accent">
+                        {rel.facets.map((f) => (
+                          <span key={f} title={getRelationTagDescription(f)}>
+                            {f}
+                          </span>
+                        ))}
+                      </div>
+                      {rel.note && <p className="text-secondary">{rel.note}</p>}
                     </div>
-                    <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-accent">
-                      {rel.facets.map((f) => (
-                        <span key={f} title={getRelationTagDescription(f)}>
-                          {f}
-                        </span>
-                      ))}
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          update({
+                            relations: relations.map((r) =>
+                              r.id === rel.id ? { ...r, locked: !r.locked } : r,
+                            ),
+                          })
+                        }
+                        className={`p-1 rounded ${
+                          rel.locked ? 'text-accent' : 'text-muted hover:text-primary'
+                        }`}
+                        title={
+                          rel.locked
+                            ? 'Разрешить ИИ обновлять это отношение'
+                            : 'Заблокировать автообновление отношения ИИ'
+                        }
+                        aria-label="Переключить блокировку автообновления отношения"
+                      >
+                        {rel.locked ? <Shield className="w-3.5 h-3.5" /> : <ShieldOff className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          update({
+                            relations: relations.map((r) =>
+                              r.id === rel.id ? { ...r, isSecret: !r.isSecret } : r,
+                            ),
+                          })
+                        }
+                        className={`p-1 rounded ${
+                          rel.isSecret ? 'text-accent' : 'text-muted hover:text-primary'
+                        }`}
+                        title={rel.isSecret ? 'Сделать явной связью' : 'Сделать тайной связью'}
+                        aria-label="Переключить тайность связи"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => update({ relations: relations.filter((r) => r.id !== rel.id) })}
+                        className="text-muted hover:text-danger shrink-0 p-1"
+                        aria-label="Удалить связь"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    {rel.note && <p className="text-secondary">{rel.note}</p>}
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
+                  <div className="pt-1.5 border-t border-hairline/70 space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-muted">Доверие / репутация ({trustLabel})</span>
+                      <span
+                        className={`font-mono-data font-medium ${
+                          trustVal < 0 ? 'text-rose-400' : trustVal > 0 ? 'text-emerald-400' : 'text-secondary'
+                        }`}
+                      >
+                        {trustVal > 0 ? `+${trustVal}` : trustVal}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-100}
+                      max={100}
+                      step={1}
+                      value={trustVal}
+                      onChange={(e) =>
                         update({
                           relations: relations.map((r) =>
-                            r.id === rel.id ? { ...r, isSecret: !r.isSecret } : r,
+                            r.id === rel.id ? { ...r, trust: Number(e.target.value) } : r,
                           ),
                         })
                       }
-                      className={`p-1 rounded ${
-                        rel.isSecret ? 'text-accent' : 'text-muted hover:text-primary'
-                      }`}
-                      title={rel.isSecret ? 'Сделать явной связью' : 'Сделать тайной связью'}
-                      aria-label="Переключить тайность связи"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => update({ relations: relations.filter((r) => r.id !== rel.id) })}
-                      className="text-muted hover:text-danger shrink-0 p-1"
-                      aria-label="Удалить связь"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      aria-label={`Шкала доверия к ${target?.name ?? 'NPC'}`}
+                      className="w-full accent-[var(--accent)]"
+                    />
+                    <p className="text-[10px] text-muted">
+                      Потерять доверие легко (×1.5), заработать — медленно (×0.5).
+                    </p>
                   </div>
                 </div>
               );
@@ -1026,16 +1103,45 @@ export function CharacterFullEditor({
                 </p>
               )}
             </div>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-secondary">
+                  Начальное доверие: {describeTrustScore(relTrust)}
+                </span>
+                <span className="font-mono-data text-primary">
+                  {relTrust > 0 ? `+${relTrust}` : relTrust}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-100}
+                max={100}
+                value={relTrust}
+                onChange={(e) => setRelTrust(Number(e.target.value))}
+                className="w-full accent-[var(--accent)]"
+              />
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-1.5 text-secondary cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={relIsSecret}
-                  onChange={(e) => setRelIsSecret(e.target.checked)}
-                  className="accent-[var(--accent)]"
-                />
-                Тайно (скрыто от остальных без улик)
-              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-secondary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={relIsSecret}
+                    onChange={(e) => setRelIsSecret(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  Тайно
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-secondary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={relLocked}
+                    onChange={(e) => setRelLocked(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  Заблокировать автообновление ИИ
+                </label>
+              </div>
               <button
                 type="button"
                 onClick={handleAddRelation}
@@ -1234,24 +1340,65 @@ export function CharacterFullEditor({
         </div>
       </div>
 
-      {/* Stats */}
+      {/* Stats with mastery tiers & progress bars */}
       {Object.keys(character.stats).length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-hairline">
-          {Object.entries(character.stats).map(([key, val]) => (
-            <label key={key} className="p-2.5 rounded-lg bg-elevated border border-hairline text-center block">
-              <span className="text-[11px] text-muted block">{key}</span>
-              <input
-                type="number"
-                value={val}
-                onChange={(e) =>
-                  update({
-                    stats: { ...character.stats, [key]: Number(e.target.value) || 0 },
-                  })
-                }
-                className="mt-1 w-full bg-transparent text-center font-mono-data text-base font-semibold text-primary focus:outline-none"
-              />
-            </label>
-          ))}
+        <div className="space-y-2.5 pt-3 border-t border-hairline">
+          <p className="text-xs font-semibold text-primary">Характеристики и ранги мастерства</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {Object.entries(character.stats).map(([key, val]) => {
+              const def = creationSchema?.stats.find((s) => s.key === key);
+              const statName = def?.name ?? key;
+              const tiers = creationSchema?.statTiers ?? DEFAULT_STAT_TIERS;
+              const mastery = getStatMasteryInfo(statName, val, tiers);
+              return (
+                <div
+                  key={key}
+                  className="p-3 rounded-lg bg-elevated border border-hairline space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-xs font-medium text-primary block truncate">
+                        {statName}
+                      </span>
+                      <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[10px] font-medium">
+                        {mastery.tier.label}
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min={def?.min}
+                      max={def?.max}
+                      value={val}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value) || 0;
+                        const clamped = def
+                          ? Math.min(def.max, Math.max(def.min, Math.round(raw)))
+                          : Math.round(raw);
+                        update({
+                          stats: { ...character.stats, [key]: clamped },
+                        });
+                      }}
+                      className="w-14 px-1.5 py-1 rounded bg-surface border border-hairline text-center font-mono-data text-sm font-semibold text-primary focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <p className="text-[10px] text-muted leading-snug">{mastery.tier.description}</p>
+                  {mastery.nextTier && (
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <div className="flex-1 h-1 rounded-full bg-surface overflow-hidden">
+                        <div
+                          className="h-full bg-accent transition-all"
+                          style={{ width: `${mastery.progressPct}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] text-muted whitespace-nowrap">
+                        +{mastery.pointsToNext} до «{mastery.nextTier.label}»
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

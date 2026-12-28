@@ -16,6 +16,7 @@ import type {
   PipelineStepTrace,
   ReadingSettings,
   ResourceState,
+  SmartDiceRoll,
   TurnEntry,
   TurnSnapshot,
   TurnStageUpdate,
@@ -40,6 +41,10 @@ import {
   triggerTechniqueCooldown,
 } from './combat.ts';
 import { performSkillCheck } from './dice.ts';
+import {
+  DEFAULT_STAT_TIERS,
+  applyActionProgression,
+} from './creationSchema.ts';
 import {
   applyDailyLifestyleDeduction,
   buildGameRulesPrompt,
@@ -76,6 +81,10 @@ import {
   detectPactViolations,
   triggerPactViolation,
 } from './pacts.ts';
+import {
+  buildSmartWorldPromptContext,
+  estimatePromptTokens,
+} from './worldPresets.ts';
 
 export interface PipelineProgressCallback {
   (update: TurnStageUpdate): void;
@@ -134,6 +143,9 @@ function buildSystemPrompt(
   loveHint?: string,
   nextTurnNumber?: number,
   pregnancyIntimacyHint?: string,
+  world?: WorldSchema,
+  triggerText?: string,
+  options?: { hideSecret?: boolean },
 ): string {
   const hero = getHero(campaign);
   const present = campaign.characters
@@ -143,11 +155,12 @@ function buildSystemPrompt(
   const pinnedMemories = selectPrioritizedMemories(campaign, hero, 6)
     .map((m) => `- ${m.title}: ${m.content}`)
     .join('\n');
-  const knownLore = campaign.lore
-    .filter((l) => l.known)
-    .slice(0, 5)
-    .map((l) => `- ${l.title}: ${l.content}`)
-    .join('\n');
+  const smartWorld = buildSmartWorldPromptContext(
+    world,
+    campaign,
+    triggerText ?? '',
+    options,
+  );
   const activeQuests = campaign.quests
     .filter((q) => q.status === 'active')
     .slice(0, 4)
@@ -211,7 +224,7 @@ function buildSystemPrompt(
     heroAbilities ? `Умения героя:\n${heroAbilities}` : '',
     activeQuests ? `Активные задания:\n${activeQuests}` : '',
     pinnedMemories ? `Важная память:\n${pinnedMemories}` : '',
-    knownLore ? `Известные сведения мира:\n${knownLore}` : '',
+    smartWorld.promptBlock ? `УМНЫЙ КОНТЕКСТ МИРА:\n${smartWorld.promptBlock}` : '',
     gameRulesPrompt,
     romanceNote,
     adultEval.promptInstruction,
@@ -233,11 +246,52 @@ function buildSystemPrompt(
     activeWorldRules,
     GM_OPERATIONS_PROMPT_SPEC,
     campaign.modules.customPromptNote ? `Пожелания игрока: ${campaign.modules.customPromptNote}` : '',
+    'ПРАВИЛА ИГРОВОГО ПРОЦЕССА:',
+    '- УМНЫЙ КУБИК 1d100: НЕ бросай кубик на каждый ход! Возвращай diceRoll только при реальном риске, конфликте, проверке или неопределённом исходе. В спокойном диалоге/рутине возвращай "diceRoll": null.',
+    '- АВТОЗАПОЛНЕНИЕ НОВЫХ NPC: при появлении нового NPC обязательно создавай его через gmOperations (character.upsert) со всеми заполненными полями по схеме мира: appearance, personality, bio, stats, skills, notes, bodySensitivity, bodyMeasurements (при isSecret для закрытых деталей).',
+    '- АСИММЕТРИЧНЫЕ ОТНОШЕНИЯ: при знакомстве задавай начальное отношение (facets + trust от -100 до +100). Меняй доверие через trustDelta: потерять репутацию легко (обман, грубость, урон дают сильный минус), а заслужить — медленно и накопительно. Никогда не меняй связи с флагом [ЗАБЛОКИРОВАНО ИГРОКОМ].',
+    '- ВИДИМЫЕ СТАТУСЫ И ВНЕШНОСТЬ: в сценах встречи и диалогах естественно учитывай видимые (не isSecret) детали: привлекательную/открытую внешность, одежду, беременность и заметные приметы.',
+    '- ПРОГРЕСС ОТ ДЕЙСТВИЙ: за заметные, осмысленные действия герой со временем растёт в характеристиках и навыках (вплоть до следующего ранга мастерства).',
     'Отвечай на русском языке. По возможности верни JSON-объект вида:',
-    '{"narrative": "2–3 абзаца сцены", "suggestions": ["вариант 1", "вариант 2", "вариант 3"], "wound": "healthy|scratch|wound|severe", "damageType": "режущий|огонь|молния|...", "fatal": false, "resourceDelta": {}, "aoeAttack": {"targetNames": [], "baseStage": "scratch", "damageType": ""}, "pendingCounterActions": [], "combatEnded": false, "offscreenNote": "необязательная заметка о жизни за кадром", "gmOperations": []}',
+    '{"narrative": "2–3 абзаца сцены", "diceRoll": null, "suggestions": ["вариант 1", "вариант 2", "вариант 3"], "wound": "healthy|scratch|wound|severe", "damageType": "режущий|огонь|молния|...", "fatal": false, "resourceDelta": {}, "aoeAttack": {"targetNames": [], "baseStage": "scratch", "damageType": ""}, "pendingCounterActions": [], "combatEnded": false, "offscreenNote": "необязательная заметка о жизни за кадром", "gmOperations": []}',
+    'Если бросок нужен, передай: "diceRoll": {"formula": "1d100", "value": 42, "target": 60, "success": true, "reason": "кратко зачем проверка"}.',
   ]
     .filter(Boolean)
     .join('\n\n');
+}
+
+export function previewTurnPrompt(
+  campaign: Campaign,
+  reading: ReadingSettings,
+  inputText: string,
+  world?: WorldSchema,
+  options?: { hideSecret?: boolean },
+): {
+  prompt: string;
+  estimatedTokens: number;
+  matchedExtensions: string[];
+  matchedLore: string[];
+  hiddenFilteredCount: number;
+} {
+  const hideSecret = options?.hideSecret ?? true;
+  const smartWorld = buildSmartWorldPromptContext(world, campaign, inputText, { hideSecret });
+  const prompt = buildSystemPrompt(
+    campaign,
+    reading,
+    undefined,
+    campaign.turnCount + 1,
+    undefined,
+    world,
+    inputText,
+    { hideSecret },
+  );
+  return {
+    prompt,
+    estimatedTokens: estimatePromptTokens(prompt + '\n' + inputText),
+    matchedExtensions: smartWorld.matchedExtensions,
+    matchedLore: smartWorld.matchedLore,
+    hiddenFilteredCount: smartWorld.hiddenFilteredCount,
+  };
 }
 
 function buildMockNarrative(
@@ -364,8 +418,15 @@ function shouldRunJudgeCheck(
   if (diceRoll) return true;
   const trimmed = inputText.trim();
   if (trimmed.length < 4) return false;
-  if (/^(жду|киваю|молчу|смотрю|слушаю|сажусь|встаю)\.?$/i.test(trimmed)) return false;
-  return true;
+  // Skip trivial / calm / purely narrative actions (smart D100 only on risk/conflict/uncertainty)
+  if (/^(жду|киваю|молчу|смотрю|слушаю|сажусь|встаю|привет|здравствуй|пока|иду дальше|осматриваюсь спокойно)\.?$/i.test(trimmed)) {
+    return false;
+  }
+  const hasRiskOrCheck =
+    /атак|удар|бой|схват|стрел|уклон|парир|взлом|укра|скрыт|крад|прыг|лез|бег|убед|уговор|обман|блеф|угроз|запуг|флирт|очар|обыск|расслед|улик|леч|риск|провер|попыта|залез|перепрыв|подслуш|выслед/i.test(
+      trimmed,
+    );
+  return hasRiskOrCheck;
 }
 
 export async function runGameTurnPipeline(
@@ -377,6 +438,7 @@ export async function runGameTurnPipeline(
   diceRoll: DiceRollRecord | undefined,
   onStage?: PipelineProgressCallback,
   signal?: AbortSignal,
+  world?: WorldSchema,
 ): Promise<TurnExecutionResult> {
   const hero = getHero(campaign);
   const snapshotBefore = makeSnapshot(campaign);
@@ -599,6 +661,7 @@ export async function runGameTurnPipeline(
   let offscreenNote: string | undefined;
   let newMemoryInput: { title: string; content: string } | undefined;
   let gmOperationsRaw: unknown;
+  let parsedSmartDiceRoll: SmartDiceRoll | null | undefined;
 
   const canCallLive = hasUsableApiKey(apiSettings, 'game');
   let usedProfileDetail = 'Ответ получен от выбранной модели';
@@ -620,6 +683,8 @@ export async function runGameTurnPipeline(
           loveEval.narratorHint,
           nextPlayerTurnNumber,
           pregIntimacyEval.promptInstruction,
+          world,
+          inputText,
         ),
       },
       ...campaign.turns.slice(-6).map((t) => ({
@@ -670,6 +735,7 @@ export async function runGameTurnPipeline(
       offscreenNote = parsed.offscreenNote;
       newMemoryInput = parsed.newMemory;
       gmOperationsRaw = parsed.gmOperations;
+      parsedSmartDiceRoll = parsed.diceRoll;
       const fallbackNote = res.usedFallback
         ? `Резервный ключ: переключение с «${res.fallbackFrom ?? 'основного'}» (${res.fallbackReason ?? 'ошибка'}) на «${res.usedProfileName ?? 'резервный'}».`
         : '';
@@ -1099,15 +1165,64 @@ export async function runGameTurnPipeline(
           appliedDeltas.push(...lifeRes.deltas);
         }
       }
+      if (char.isPlayer && (resolvedRoll || parsedSmartDiceRoll)) {
+        const statKeys = Object.keys(updatedChar.stats ?? {});
+        const skillKeys = Object.keys(updatedChar.skills ?? {});
+        const targetStat =
+          statKeys.find((k) => resolvedRoll?.statName && k.toLowerCase().includes(resolvedRoll.statName.toLowerCase())) ??
+          statKeys[0];
+        const targetSkill =
+          skillKeys.find((k) => resolvedRoll?.skillName && k.toLowerCase().includes(resolvedRoll.skillName.toLowerCase())) ??
+          skillKeys[0];
+        const pseudoSchema = {
+          stats: statKeys.map((k) => ({ key: k, name: k, min: 0, max: 99, defaultValue: 3, description: '' })),
+          statTiers: DEFAULT_STAT_TIERS,
+          skills: skillKeys.map((k) => ({ key: k, name: k, statKey: statKeys[0] ?? k, description: '' })),
+          origins: [],
+          combatStyles: [],
+          weaknesses: [],
+          profileZones: [],
+        };
+        const progRes = applyActionProgression(
+          updatedChar,
+          targetStat ? [targetStat] : [],
+          targetSkill ? [targetSkill] : [],
+          pseudoSchema,
+          1,
+        );
+        if (progRes.changed) {
+          updatedChar = progRes.character;
+          appliedDeltas.push(...progRes.notices);
+        }
+      }
       return updatedChar;
     });
   }
+
+  const narratorDiceRoll: DiceRollRecord | undefined =
+    !resolvedRoll && parsedSmartDiceRoll
+      ? {
+          id: makeId('roll_ai'),
+          formula: parsedSmartDiceRoll.formula,
+          rolls: [parsedSmartDiceRoll.value],
+          modifier: 0,
+          total: parsedSmartDiceRoll.value,
+          target: parsedSmartDiceRoll.target,
+          difficulty: parsedSmartDiceRoll.target,
+          success: parsedSmartDiceRoll.success,
+          reason: parsedSmartDiceRoll.reason,
+          label: parsedSmartDiceRoll.reason,
+          kind: 'check',
+          timestamp: now,
+        }
+      : undefined;
 
   const narratorTurn: TurnEntry = {
     id: makeId('turn'),
     turnNumber: nextNarratorTurnNumber,
     mode: mode === 'ooc' ? 'system' : 'narrator',
     author: mode === 'ooc' ? 'Ведущий' : 'Рассказчик',
+    ...(narratorDiceRoll ? { diceRoll: narratorDiceRoll } : {}),
     text: finalNarrative,
     timestamp: new Date().toISOString(),
     sessionNumber: campaign.currentSession,
@@ -1605,6 +1720,12 @@ export interface BuilderDraft {
   sexualHistoryNote?: string;
   sexualHistorySecret?: boolean;
   bodyMeasurements?: BodyMeasurements;
+  bodySensitivity?: CharacterProfile['bodySensitivity'];
+  relations?: CharacterProfile['relations'];
+  originId?: string;
+  combatStyleId?: string;
+  weaknessId?: string;
+  appearanceTags?: string[];
 }
 
 export function createCampaignFromBuilder(
@@ -1676,6 +1797,12 @@ export function createCampaignFromBuilder(
     sexualHistoryNote: draft.sexualHistoryNote?.trim() || undefined,
     sexualHistorySecret: draft.sexualHistorySecret || undefined,
     bodyMeasurements: sanitizeBodyMeasurements(draft.bodyMeasurements),
+    bodySensitivity: draft.bodySensitivity,
+    relations: draft.relations,
+    originId: draft.originId,
+    combatStyleId: draft.combatStyleId,
+    weaknessId: draft.weaknessId,
+    appearanceTags: draft.appearanceTags,
     alive: true,
   };
 

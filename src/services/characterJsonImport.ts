@@ -10,11 +10,18 @@ import {
   type WorldTechniqueDef,
 } from '../types/index.ts';
 import type { BuilderDraft } from './pipeline.ts';
+import type {
+  BodySensitivityZone,
+  CharacterRelation,
+} from '../types/index.ts';
 import {
   sanitizeBodyMeasurements,
+  sanitizeBodySensitivity,
   sanitizeIsVirgin,
   sanitizePartnersCount,
+  DEFAULT_BODY_SENSITIVITY_ZONES,
 } from '../data/fetishCatalog.ts';
+import { getEffectiveCreationSchema, getStatMasteryInfo } from './creationSchema.ts';
 
 const VALID_SLOTS = new Set<EquipmentSlotKey>(EQUIPMENT_SLOTS.map((s) => s.key));
 
@@ -125,18 +132,21 @@ function normalizeTechnique(raw: unknown, idx: number): WorldTechniqueDef | null
 }
 
 export function buildCharacterTemplateJson(world: WorldSchema): string {
+  const schema = getEffectiveCreationSchema(world);
   const worldParams: Record<string, string> = {};
   for (const g of world.worldParams) {
     if (g.options[0]) worldParams[g.key] = g.options[0].label;
   }
 
   const stats: Record<string, number> = {};
-  for (const s of world.stats) {
+  const statTierNotes: Record<string, string> = {};
+  for (const s of schema.stats) {
     stats[s.key] = s.defaultValue;
+    statTierNotes[s.key] = getStatMasteryInfo(s.name, s.defaultValue, schema.statTiers).formatted;
   }
 
   const skills: Record<string, number> = {};
-  world.skills.forEach((sk, idx) => {
+  schema.skills.forEach((sk, idx) => {
     skills[sk.key] = idx < 2 ? 2 : idx < 4 ? 1 : 0;
   });
 
@@ -154,28 +164,33 @@ export function buildCharacterTemplateJson(world: WorldSchema): string {
 
   const template = {
     schema: 'banshee-character-draft',
-    version: 1,
+    version: 2,
+    worldId: world.id,
+    worldTitle: world.title,
     name: 'Кайра Вейн',
     title: 'Ночная разведчица',
     race: 'Человек',
     class: 'Следопыт',
     level: 1,
-    bio: 'Выросла у северных врат, знает короткие тропы и цену молчания.',
+    originId: schema.origins[0]?.id,
+    combatStyleId: schema.combatStyles[0]?.id,
+    weaknessId: schema.weaknesses[0]?.id,
+    appearanceTags: ['Внимательный взгляд', 'Дорожный плащ'],
+    bio: `Выросла в мире «${world.title}», знает короткие тропы и цену молчания.`,
     personality: 'Сдержанная, внимательная, не любит пустых обещаний.',
     appearance: 'Тёмный плащ, острый взгляд, шрам у правой брови.',
-    notes: 'Уберите или замените любые поля. Все предметы из equipment и inventory можно удалять прямо в редакторе.',
+    notes: 'Шаблон создан строго по creationSchema этого мира. Любые поля и предметы можно менять или удалять.',
     worldParams,
     stats,
+    _statTiersReference: statTierNotes,
     skills,
-    techniques: [
-      {
-        name: 'Тихий шаг',
-        category: 'Тактика',
-        cost: '1 выносливости',
-        description: 'Помогает пройти мимо стражи или занять выгодную позицию.',
-        rollBonus: '+1 к скрытности',
-      },
-    ],
+    techniques: world.techniques.slice(0, 1).map((t) => ({
+      name: t.name,
+      category: t.category,
+      cost: t.cost,
+      description: t.description,
+      rollBonus: t.rollBonus,
+    })),
     equipment,
     inventory: [
       {
@@ -198,9 +213,21 @@ export function buildCharacterTemplateJson(world: WorldSchema): string {
       },
     ],
     resources,
+    bodySensitivity: DEFAULT_BODY_SENSITIVITY_ZONES.map((z) => ({ ...z })),
+    relations: [
+      {
+        id: 'tpl_rel_1',
+        targetId: 'npc_example',
+        facets: ['Знаком'],
+        trust: 10,
+        note: 'Старый знакомый по дороге — шкала доверия от -100 до +100.',
+        isSecret: false,
+        locked: false,
+      },
+    ],
     isVirgin: false,
     partnersCount: 1,
-    sexualHistoryNote: 'Опыт по желанию — можно оставить пустым или скрыть.',
+    sexualHistoryNote: 'Опыт по желанию — можно оставить пустым или скрыть флагом sexualHistorySecret.',
     sexualHistorySecret: false,
     bodyMeasurements: {
       chest: '90 см',
@@ -208,10 +235,12 @@ export function buildCharacterTemplateJson(world: WorldSchema): string {
       intimate: '',
       intimateNote: '',
       isSecret: false,
-      zones: [
-        { id: 'neck', label: 'Шея', value: 'Тонкая, чувствительная', isSecret: false },
-        { id: 'waist', label: 'Талия', value: '62 см' },
-      ],
+      zones: schema.profileZones.slice(0, 4).map((z) => ({
+        id: z.id,
+        label: z.label,
+        value: '',
+        isSecret: false,
+      })),
     },
   };
 
@@ -220,11 +249,17 @@ export function buildCharacterTemplateJson(world: WorldSchema): string {
 
 export function downloadCharacterTemplateJson(world: WorldSchema): void {
   const json = buildCharacterTemplateJson(world);
+  const slug =
+    world.title
+      .toLowerCase()
+      .replace(/[^a-zа-яё0-9]+/gi, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 32) || 'world';
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'character-template.json';
+  a.download = `character-template-${slug}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -333,22 +368,31 @@ export function parseCharacterDraftFromJson(
     }
   }
 
-  // Stats
-  const stats: Record<string, number> = { ...currentDraft.stats };
+  const schema = getEffectiveCreationSchema(world);
+
+  // Stats (backfill any missing world stats from creationSchema defaults for legacy JSONs)
+  const stats: Record<string, number> = {};
+  for (const s of schema.stats) {
+    stats[s.key] = currentDraft.stats[s.key] ?? s.defaultValue;
+  }
   if (parsed.stats !== undefined) {
     if (!isRecord(parsed.stats)) {
       warnings.push('Поле "stats" должно быть объектом с числами — пропущено.');
     } else {
       for (const [k, v] of Object.entries(parsed.stats)) {
         if (typeof v === 'number' && Number.isFinite(v)) {
-          stats[k] = Math.round(v);
+          const def = schema.stats.find((s) => s.key === k);
+          stats[k] = def ? Math.min(def.max, Math.max(def.min, Math.round(v))) : Math.round(v);
         }
       }
     }
   }
 
-  // Skills
-  const skills: Record<string, number> = { ...currentDraft.skills };
+  // Skills (backfill any missing world skills from defaults)
+  const skills: Record<string, number> = {};
+  for (const sk of schema.skills) {
+    skills[sk.key] = currentDraft.skills[sk.key] ?? 0;
+  }
   if (parsed.skills !== undefined) {
     if (!isRecord(parsed.skills)) {
       warnings.push('Поле "skills" должно быть объектом с числами — пропущено.');
@@ -522,6 +566,39 @@ export function parseCharacterDraftFromJson(
       ? sanitizeBodyMeasurements(parsed.bodyMeasurements)
       : currentDraft.bodyMeasurements;
 
+  const bodySensitivity: BodySensitivityZone[] | undefined =
+    parsed.bodySensitivity !== undefined
+      ? sanitizeBodySensitivity(parsed.bodySensitivity) ?? currentDraft.bodySensitivity
+      : currentDraft.bodySensitivity;
+
+  const relations: CharacterRelation[] | undefined = Array.isArray(parsed.relations)
+    ? parsed.relations
+        .filter(isRecord)
+        .filter((r) => typeof r.targetId === 'string' && r.targetId.trim().length > 0)
+        .map((r, idx) => ({
+          id: asNonEmptyString(r.id) ?? makeImportId('rel', idx),
+          targetId: String(r.targetId).trim(),
+          facets: Array.isArray(r.facets)
+            ? r.facets.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).slice(0, 3)
+            : [],
+          note: asNonEmptyString(r.note),
+          isSecret: typeof r.isSecret === 'boolean' ? r.isSecret : undefined,
+          trust:
+            typeof r.trust === 'number' && Number.isFinite(r.trust)
+              ? Math.min(100, Math.max(-100, Math.round(r.trust)))
+              : undefined,
+          locked: typeof r.locked === 'boolean' ? r.locked : undefined,
+        }))
+    : currentDraft.relations;
+
+  const appearanceTags: string[] | undefined = Array.isArray(parsed.appearanceTags)
+    ? parsed.appearanceTags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+    : currentDraft.appearanceTags;
+
+  const originId = asNonEmptyString(parsed.originId) ?? currentDraft.originId;
+  const combatStyleId = asNonEmptyString(parsed.combatStyleId) ?? currentDraft.combatStyleId;
+  const weaknessId = asNonEmptyString(parsed.weaknessId) ?? currentDraft.weaknessId;
+
   const draft: BuilderDraft = {
     ...currentDraft,
     name,
@@ -550,6 +627,12 @@ export function parseCharacterDraftFromJson(
     sexualHistoryNote,
     sexualHistorySecret,
     bodyMeasurements,
+    bodySensitivity,
+    relations,
+    appearanceTags,
+    originId,
+    combatStyleId,
+    weaknessId,
   };
 
   const summary = `Загружен «${name}»: слотов ${Object.keys(customEquipment).length}, предметов в сумке ${customInventory.length}, приёмов ${selectedTechniqueIds.length}.`;

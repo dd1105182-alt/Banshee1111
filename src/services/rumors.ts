@@ -11,6 +11,14 @@ import {
   formatSexualLifeSummary,
   getMaritalStatusLabel,
 } from '../data/fetishCatalog.ts';
+import {
+  DEFAULT_STAT_TIERS,
+  describeTrustScore,
+  formatStatsWithTiersForPrompt,
+  getEffectiveCreationSchema,
+  getStatMasteryInfo,
+} from './creationSchema.ts';
+import type { WorldSchema } from '../types/index.ts';
 import { getDifficultyConfig, getEffectiveMercyChance } from './gameRules.ts';
 import {
   STRICT_NON_COERCION_SAFETY_RULE,
@@ -280,6 +288,8 @@ export interface GmContextCharacterSummary {
     targetName: string;
     facets: string[];
     descriptions: string[];
+    trust: number;
+    locked: boolean;
     note?: string;
     isSecret: boolean;
   }[];
@@ -336,7 +346,7 @@ export interface GmContextObject {
 export function buildGmContext(
   campaign: Campaign,
   nextTurnNumber = campaign.turnCount + 1,
-  options?: { playerView?: boolean },
+  options?: { playerView?: boolean; world?: WorldSchema },
 ): GmContextObject {
   const m = campaign.modules;
   const r = getWorldRealism(m);
@@ -367,6 +377,8 @@ export function buildGmContext(
         targetName: charNameById.get(rel.targetId) ?? rel.targetId,
         facets: rel.facets,
         descriptions: rel.facets.map((f) => getRelationTagDescription(f)),
+        trust: Math.min(100, Math.max(-100, Math.round(rel.trust ?? 0))),
+        locked: Boolean(rel.locked),
         note: rel.note,
         isSecret: Boolean(rel.isSecret),
       }));
@@ -442,8 +454,10 @@ export function buildGmContext(
   const relationLines = characters.flatMap((ch) =>
     ch.relations.map((rel) => {
       const secretPrefix = rel.isSecret ? '[ТАЙНО — не раскрывать без улик/свидетелей] ' : '';
+      const lockPrefix = rel.locked ? '[ЗАБЛОКИРОВАНО ИГРОКОМ — не менять автоматически] ' : '';
       const meaning = rel.facets.map((f, i) => `${f} (${rel.descriptions[i]})`).join('; ');
-      return `- ${secretPrefix}${ch.name} → ${rel.targetName}: ${meaning}${rel.note ? ` | причина: ${rel.note}` : ''}`;
+      const trustStr = `доверие: ${rel.trust > 0 ? `+${rel.trust}` : rel.trust} (${describeTrustScore(rel.trust)})`;
+      return `- ${secretPrefix}${lockPrefix}${ch.name} → ${rel.targetName}: ${trustStr}; ${meaning}${rel.note ? ` | причина: ${rel.note}` : ''}`;
     }),
   );
 
@@ -529,12 +543,15 @@ export function buildGmContext(
     return `- [${d.status}] «${d.title}»${d.chosenDirectionLabel ? ` · выбор: ${d.chosenDirectionLabel}` : ''} · последствия: ${cons}`;
   });
 
+  const creationSchema = options?.world ? getEffectiveCreationSchema(options.world) : null;
   const hero = campaign.characters.find((c) => c.isPlayer);
   const heroSheetBlock = (() => {
     if (!hero) return '';
-    const statsLine = Object.entries(hero.stats ?? {})
-      .map(([k, v]) => `${k}: ${v}`)
-      .join(', ');
+    const statsLine = creationSchema
+      ? formatStatsWithTiersForPrompt(hero.stats ?? {}, creationSchema)
+      : Object.entries(hero.stats ?? {})
+          .map(([k, v]) => getStatMasteryInfo(k, v, DEFAULT_STAT_TIERS).formatted)
+          .join('; ');
     const skillsLine = Object.entries(hero.skills ?? {})
       .map(([k, v]) => `${k}: ${v}`)
       .join(', ');
@@ -554,11 +571,18 @@ export function buildGmContext(
       (item) =>
         `«${item.name}» [id=${item.id}, qty=${item.quantity ?? 1}, slot=${item.slot}${item.modifier ? `, ${item.modifier}` : ''}]`,
     );
+    const visibleMarkers: string[] = [];
+    if (hero.appearance?.trim()) visibleMarkers.push(`внешность: ${hero.appearance.trim()}`);
+    if ((hero.attractiveness ?? 50) >= 70) visibleMarkers.push(`заметно привлекателен(льна) (${hero.attractiveness}%)`);
+    if ((hero.opennessStyle ?? 30) >= 60) visibleMarkers.push(`открытый/провокативный стиль одежды (${hero.opennessStyle}%)`);
+    if (hero.pregnancy?.isPregnant) visibleMarkers.push('беременность (явный маркер состояния)');
+    if (hero.appearanceTags?.length) visibleMarkers.push(`приметы: ${hero.appearanceTags.join(', ')}`);
     const lines: string[] = [
       `ЛИСТ ГЕРОЯ (id=${hero.id}):`,
       `- Имя: ${hero.name} · Титул/класс: ${hero.title} · Раса: ${hero.species?.trim() || 'не указана'} · Состояние: ${hero.wound}.`,
-      statsLine ? `- Характеристики: ${statsLine}.` : '',
+      statsLine ? `- Характеристики (с рангами): ${statsLine}.` : '',
       skillsLine ? `- Навыки: ${skillsLine}.` : '',
+      visibleMarkers.length > 0 ? `- Видимые детали (учитывать в сценах/диалогах): ${visibleMarkers.join('; ')}.` : '',
       resLine ? `- Ресурсы / HP: ${resLine}.` : '',
       techLine ? `- Умения/приёмы: ${techLine}.` : '',
       `- Экипировка (${equipEntries.length}): ${equipEntries.length > 0 ? equipEntries.join('; ') : 'пусто'}.`,

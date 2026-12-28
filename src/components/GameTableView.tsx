@@ -7,6 +7,8 @@ import {
   Circle,
   Code2,
   Dices,
+  FileSearch,
+  Image as ImageIcon,
   Loader2,
   PanelRightOpen,
   RotateCcw,
@@ -22,11 +24,13 @@ import type {
   CharacterProfile,
   CompressionLevel,
   DiceRollRecord,
+  MediaAttachment,
   ReadingSettings,
   TurnEntry,
   TurnPipelineStageId,
   TurnStageStatus,
   TurnStageUpdate,
+  WorldSchema,
   WoundStage,
 } from '../types/index.ts';
 import { rollDiceFormula } from '../services/dice.ts';
@@ -38,6 +42,7 @@ import {
 import {
   applyRelayHeir,
   compressCampaignMemories,
+  previewTurnPrompt,
   runGameTurnPipeline,
 } from '../services/pipeline.ts';
 import { getCharacterAvatar } from '../services/avatar.ts';
@@ -45,16 +50,20 @@ import {
   RESOURCE_RECOVERY_LABELS,
   getResourceColorMeta,
 } from '../services/customItemReview.ts';
+import { ArtGeneratorModal, type ArtMode } from './ArtGeneratorModal.tsx';
+import { MediaAttachmentCard } from './MediaAttachmentCard.tsx';
 import { SafeBackdrop, SafePortrait } from './shared/AvatarFallback.tsx';
 import { ResourceGlyph } from './shared/CustomEntityHelpers.tsx';
 import { NarrativeText, WOUND_LABELS } from './shared/NarrativeText.tsx';
 
 interface GameTableViewProps {
   campaign: Campaign;
+  world?: WorldSchema;
   apiSettings: ApiSettings;
   readingSettings: ReadingSettings;
   onUpdateCampaign: (next: Campaign) => void;
   onOpenGmChat: () => void;
+  onOpenApiSettings?: () => void;
   onOpenCharacter?: (charId: string) => void;
   onNotice: (text: string) => void;
 }
@@ -150,10 +159,12 @@ function SkillCheckCard({ roll }: { roll: DiceRollRecord }) {
 
 export function GameTableView({
   campaign,
+  world,
   apiSettings,
   readingSettings,
   onUpdateCampaign,
   onOpenGmChat,
+  onOpenApiSettings,
   onOpenCharacter,
   onNotice,
 }: GameTableViewProps) {
@@ -182,6 +193,15 @@ export function GameTableView({
   const [newHeirName, setNewHeirName] = useState('');
   const [newHeirTitle, setNewHeirTitle] = useState('');
   const [newHeirBio, setNewHeirBio] = useState('');
+  const [artModal, setArtModal] = useState<{
+    mode: ArtMode;
+    turnId?: string;
+    targetId?: string;
+    prompt?: string;
+    negativePrompt?: string;
+  } | null>(null);
+  const [dryRunOpen, setDryRunOpen] = useState(false);
+  const [dryRunHideSecret, setDryRunHideSecret] = useState(true);
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -276,6 +296,7 @@ export function GameTableView({
         pendingRoll ?? undefined,
         handleStageUpdate,
         controller.signal,
+        world,
       );
       onUpdateCampaign(result.updatedCampaign);
       setInput('');
@@ -641,6 +662,15 @@ export function GameTableView({
                         <span className="hidden sm:inline">Показать сырой ответ</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setArtModal({ mode: 'scene', turnId: turn.id })}
+                      className="p-1.5 rounded-md text-muted hover:text-accent hover:bg-surface transition-colors"
+                      title="Сгенерировать арт для этого сообщения"
+                      aria-label="Сгенерировать арт для этого сообщения"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                    </button>
                     {turn.turnNumber > 1 && (
                       <button
                         type="button"
@@ -682,6 +712,48 @@ export function GameTableView({
                 )}
 
                 {turn.diceRoll && <SkillCheckCard roll={turn.diceRoll} />}
+
+                {turn.attachments && turn.attachments.length > 0 && (
+                  <div className="space-y-2">
+                    {turn.attachments.map((att) => (
+                      <MediaAttachmentCard
+                        key={att.id}
+                        attachment={att}
+                        onRegenerate={(a) =>
+                          setArtModal({
+                            mode: a.kind,
+                            turnId: turn.id,
+                            targetId: a.targetId,
+                            prompt: a.prompt,
+                            negativePrompt: a.negativePrompt,
+                          })
+                        }
+                        onEditPrompt={(a) =>
+                          setArtModal({
+                            mode: a.kind,
+                            turnId: turn.id,
+                            targetId: a.targetId,
+                            prompt: a.prompt,
+                            negativePrompt: a.negativePrompt,
+                          })
+                        }
+                        onSetAvatar={(a, dataUrl) => {
+                          if (!a.targetId) return;
+                          onUpdateCampaign({
+                            ...campaign,
+                            characters: campaign.characters.map((ch) =>
+                              ch.id === a.targetId
+                                ? { ...ch, avatarUrl: dataUrl, portraitUrl: dataUrl }
+                                : ch,
+                            ),
+                            updatedAt: new Date().toISOString(),
+                          });
+                          onNotice(`Аватар «${a.targetName || 'персонажа'}» обновлён.`);
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 {((turn.appearedCharacters && turn.appearedCharacters.length > 0) ||
                   (turn.inventoryChanges && turn.inventoryChanges.length > 0)) && (
@@ -1125,6 +1197,24 @@ export function GameTableView({
                   <Dices className="w-3.5 h-3.5" />
                   Кубики
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setArtModal({ mode: 'scene', turnId: lastNarratorTurn?.id })}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md text-muted hover:text-accent hover:bg-elevated transition-colors whitespace-nowrap shrink-0"
+                  title="Сгенерировать арт"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Арт
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDryRunOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md text-muted hover:text-primary hover:bg-elevated transition-colors whitespace-nowrap shrink-0"
+                  title="Сухой прогон промпта (оценка токенов до отправки)"
+                >
+                  <FileSearch className="w-3.5 h-3.5" />
+                  Промпт
+                </button>
               </div>
 
               <button
@@ -1518,6 +1608,116 @@ export function GameTableView({
           </div>
         </div>
       )}
+
+      {artModal && (
+        <ArtGeneratorModal
+          campaign={campaign}
+          world={world}
+          apiSettings={apiSettings}
+          initialMode={artModal.mode}
+          initialTurnId={artModal.turnId}
+          initialTargetId={artModal.targetId}
+          initialPrompt={artModal.prompt}
+          initialNegativePrompt={artModal.negativePrompt}
+          onOpenApiSettings={onOpenApiSettings}
+          onNotice={onNotice}
+          onClose={() => setArtModal(null)}
+          onAttach={(attachment: MediaAttachment, targetTurnId) => {
+            const turnId = targetTurnId ?? lastNarratorTurn?.id ?? campaign.turns[campaign.turns.length - 1]?.id;
+            const nextTurns = turnId
+              ? campaign.turns.map((t) =>
+                  t.id === turnId
+                    ? { ...t, attachments: [...(t.attachments ?? []), attachment] }
+                    : t,
+                )
+              : campaign.turns;
+            const nextChars =
+              (attachment.kind === 'hero' || attachment.kind === 'npc') && attachment.targetId
+                ? campaign.characters.map((ch) =>
+                    ch.id === attachment.targetId
+                      ? { ...ch, attachments: [...(ch.attachments ?? []), attachment] }
+                      : ch,
+                  )
+                : campaign.characters;
+            onUpdateCampaign({
+              ...campaign,
+              turns: nextTurns,
+              characters: nextChars,
+              updatedAt: new Date().toISOString(),
+            });
+          }}
+        />
+      )}
+
+      {dryRunOpen && (() => {
+        const preview = previewTurnPrompt(campaign, readingSettings, input, world, {
+          hideSecret: dryRunHideSecret,
+        });
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/65 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Сухой прогон промпта"
+          >
+            <div className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl bg-canvas border border-hairline overflow-hidden shadow-2xl">
+              <div className="px-5 py-3.5 border-b border-hairline bg-surface flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileSearch className="w-4 h-4 text-accent" />
+                  <h2 className="font-display text-lg font-semibold text-primary">
+                    Сухой прогон промпта
+                  </h2>
+                </div>
+                <div className="flex items-center gap-3 text-xs">
+                  <label className="inline-flex items-center gap-1.5 text-secondary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dryRunHideSecret}
+                      onChange={(e) => setDryRunHideSecret(e.target.checked)}
+                    />
+                    Скрыть isSecret
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setDryRunOpen(false)}
+                    className="p-1 rounded text-muted hover:text-primary"
+                    aria-label="Закрыть предпросмотр"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="px-5 py-2.5 bg-elevated border-b border-hairline flex flex-wrap gap-4 text-xs text-secondary">
+                <span>
+                  Токенов (оценка): <strong className="font-mono-data text-primary">{preview.estimatedTokens}</strong>
+                </span>
+                <span>
+                  Расширений по триггеру: <strong className="text-primary">{preview.matchedExtensions.length}</strong>
+                  {preview.matchedExtensions.length > 0 ? ` (${preview.matchedExtensions.join(', ')})` : ''}
+                </span>
+                <span>
+                  Лор по триггеру: <strong className="text-primary">{preview.matchedLore.length}</strong>
+                </span>
+                <span>
+                  Скрыто секретов: <strong className="text-primary">{preview.hiddenFilteredCount}</strong>
+                </span>
+              </div>
+              <pre className="flex-1 overflow-auto p-5 text-[11px] font-mono-data text-secondary whitespace-pre-wrap leading-relaxed">
+                {preview.prompt}
+              </pre>
+              <div className="px-5 py-3 border-t border-hairline bg-surface flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setDryRunOpen(false)}
+                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-accent"
+                >
+                  Закрыть
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

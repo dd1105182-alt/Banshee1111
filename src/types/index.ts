@@ -35,6 +35,18 @@ export interface ApiProfile {
   priority: number;
 }
 
+export type ImageApiProvider = 'gemini' | 'openai_compatible';
+
+export interface ImageApiConfig {
+  enabled: boolean;
+  provider: ImageApiProvider;
+  useActiveKey: boolean;
+  baseUrl: string;
+  apiKey: string;
+  modelId: string;
+  size: '1024x1024' | '1024x1792' | '1792x1024';
+}
+
 export interface ApiSettings {
   profiles: ApiProfile[];
   activeProfileId: string;
@@ -43,6 +55,7 @@ export interface ApiSettings {
   useCustomGmProfile: boolean;
   gmProfileId: string;
   allowMockFallback: boolean;
+  imageApiConfig?: ImageApiConfig;
 }
 
 export type ThemeId = 'noir' | 'parchment' | 'nordic' | 'light';
@@ -209,6 +222,116 @@ export interface CustomWorldParamEntry {
   appliedAdjustment?: boolean;
 }
 
+export interface StatMasteryTier {
+  min: number;
+  max: number;
+  label: string;
+  description: string;
+}
+
+export interface CreationOptionDef {
+  id: string;
+  name: string;
+  description: string;
+  deltaStats?: Record<string, number>;
+  deltaSkills?: Record<string, number>;
+  tags?: string[];
+  items?: EquipmentItem[];
+  drawback?: string;
+  isCustom?: boolean;
+}
+
+export interface WorldCreationSchema {
+  stats: WorldStatDef[];
+  statTiers: StatMasteryTier[];
+  skills: WorldSkillDef[];
+  origins: CreationOptionDef[];
+  combatStyles: CreationOptionDef[];
+  weaknesses: CreationOptionDef[];
+  profileZones: { id: string; label: string; placeholder?: string }[];
+}
+
+export interface SmartDiceRoll {
+  formula: '1d100';
+  value: number;
+  target: number;
+  success: boolean;
+  reason: string;
+}
+
+export interface PowerTierDef {
+  id: string;
+  name: string;
+  description: string;
+  d100Modifier: number; // relative modifier guideline vs weaker/stronger foe
+}
+
+export interface PowerSystemConfig {
+  coreName: string;
+  resourceName: string;
+  cost: string;
+  restrictions: string;
+  activationMethods: string;
+  rareExceptions: string;
+  scaleRule: string; // How power tier differences affect D100 checks
+  tiers: PowerTierDef[];
+}
+
+export interface CurrencyDef {
+  id: string;
+  name: string;
+  unit: string;
+  description: string;
+  isRare?: boolean;
+}
+
+export interface WorldEconomyConfig {
+  currencies: CurrencyDef[];
+  debtRule: string;
+  tradeNotes: string;
+}
+
+export interface BindingVowDef {
+  id: string;
+  title: string;
+  rule: string;
+  penalty: string;
+  severity: 'minor' | 'major' | 'fatal';
+  active?: boolean;
+}
+
+export interface WorldExtensionBlock {
+  id: string;
+  key: string;
+  title: string;
+  category: string;
+  isSecret: boolean;
+  content: string;
+  keywords?: string[];
+}
+
+export interface WorldCultureConfig {
+  titles: string;
+  taboos: string;
+  outsiderAndMutationStance: string;
+  dailyLifeNotes: string;
+}
+
+export type CanonMode = 'parallel_canon' | 'free_remix';
+
+export interface MediaAttachment {
+  id: string;
+  indexedDbKey?: string;
+  url?: string;
+  kind: 'hero' | 'npc' | 'scene';
+  targetId?: string;
+  targetName?: string;
+  prompt: string;
+  negativePrompt?: string;
+  providerLabel?: string;
+  createdAt: string;
+}
+
 export interface WorldSchema {
   id: string;
   title: string;
@@ -229,6 +352,16 @@ export interface WorldSchema {
   techniques: WorldTechniqueDef[];
   startingQuests: WorldQuestTemplate[];
   defaultLocation: string;
+  creationSchema?: WorldCreationSchema;
+  powerSystem?: PowerSystemConfig;
+  economy?: WorldEconomyConfig;
+  vows?: BindingVowDef[];
+  worldExtensions?: WorldExtensionBlock[];
+  culture?: WorldCultureConfig;
+  canonMode?: CanonMode;
+  canonNotes?: string;
+  artStyle?: string;
+  negativePrompt?: string;
   isCustom?: boolean;
   tone?: string;
   currencyName?: string;
@@ -243,6 +376,8 @@ export interface WorldSchema {
   agentRules?: string;
   updatedAt?: string;
 }
+
+export type WorldConfig = WorldSchema;
 
 export type WoundStage = 'healthy' | 'scratch' | 'wound' | 'severe';
 
@@ -288,6 +423,8 @@ export interface CharacterRelation {
   facets: string[];
   note?: string;
   isSecret?: boolean;
+  trust?: number; // -100..+100 asymmetric trust scale
+  locked?: boolean; // when true, AI auto-updates skip this relation
 }
 
 export interface ScheduleSlot {
@@ -416,6 +553,11 @@ export interface CharacterProfile {
   goals?: NpcGoal[];
   wounds?: WoundEntry[];
   manualOverrides?: Record<string, boolean>;
+  originId?: string;
+  combatStyleId?: string;
+  weaknessId?: string;
+  progressionXp?: Record<string, number>;
+  attachments?: MediaAttachment[];
 }
 
 export interface BodyMeasurementZone {
@@ -460,6 +602,8 @@ export interface DiceRollRecord {
   woundPenaltyApplied?: number;
   woundPenaltyIgnored?: WoundIgnoreLevel;
   woundPenaltySource?: string;
+  target?: number;
+  reason?: string;
 }
 
 export type TurnPipelineStageId =
@@ -525,6 +669,7 @@ export interface TurnEntry {
   inventoryChanges?: { name: string; action: 'added' | 'consumed'; quantity?: number }[];
   aoeResults?: AoeTargetResult[];
   abortedActions?: string[];
+  attachments?: MediaAttachment[];
 }
 
 export interface AoeTargetResult {
@@ -577,6 +722,9 @@ export interface FactionState {
   goal: string;
   status: string;
   locationId?: string;
+  internalRift?: string;
+  outsiderStance?: string;
+  playerReputation?: number; // -100..100 independent of individual NPC trust
 }
 
 export interface WorldCalendarEvent {
@@ -647,6 +795,9 @@ export interface WorldLocation {
   ownerId?: string;
   rooms?: LocationRoom[];
   storages?: LocationStorage[];
+  anomaly?: string;
+  dangerLevel?: 'safe' | 'caution' | 'dangerous' | 'deadly';
+  rumorHint?: string;
 }
 
 export interface LoreEntry {

@@ -1,4 +1,4 @@
-import type { WoundStage } from '../../types/index.ts';
+import type { SmartDiceRoll, WoundStage } from '../../types/index.ts';
 
 export interface ParsedNarratorTurn {
   narrative: string;
@@ -15,6 +15,7 @@ export interface ParsedNarratorTurn {
   aoeAttack?: { targetNames: string[]; baseStage: WoundStage; damageType?: string };
   pendingCounterActions?: { actorName: string; action: string }[];
   combatEnded?: boolean;
+  diceRoll?: SmartDiceRoll | null;
   appliedFields: string[];
   ignoredFields: string[];
   parseError?: string;
@@ -261,6 +262,35 @@ export function parseNarratorOutput(rawText: string): ParsedNarratorTurn {
 
     const combatEnded = typeof parsed.combatEnded === 'boolean' ? parsed.combatEnded : undefined;
 
+    let diceRoll: SmartDiceRoll | null | undefined;
+    if (parsed.diceRoll === null) {
+      diceRoll = null;
+      appliedFields.push('diceRoll');
+    } else if (parsed.diceRoll !== undefined) {
+      if (
+        isRecord(parsed.diceRoll) &&
+        typeof parsed.diceRoll.value === 'number' &&
+        Number.isFinite(parsed.diceRoll.value) &&
+        typeof parsed.diceRoll.target === 'number' &&
+        Number.isFinite(parsed.diceRoll.target)
+      ) {
+        const value = Math.min(100, Math.max(1, Math.round(parsed.diceRoll.value)));
+        const target = Math.min(100, Math.max(1, Math.round(parsed.diceRoll.target)));
+        const success =
+          typeof parsed.diceRoll.success === 'boolean'
+            ? parsed.diceRoll.success
+            : value <= target;
+        const reason =
+          typeof parsed.diceRoll.reason === 'string' && parsed.diceRoll.reason.trim()
+            ? parsed.diceRoll.reason.trim()
+            : 'Проверка действия';
+        diceRoll = { formula: '1d100', value, target, success, reason };
+        appliedFields.push('diceRoll');
+      } else {
+        ignoredFields.push('diceRoll');
+      }
+    }
+
     const parseError =
       ignoredFields.length > 0
         ? `Часть полей ответа имела неверный формат и была пропущена: ${ignoredFields.join(', ')}.`
@@ -281,6 +311,7 @@ export function parseNarratorOutput(rawText: string): ParsedNarratorTurn {
       aoeAttack,
       pendingCounterActions,
       combatEnded,
+      diceRoll,
       appliedFields,
       ignoredFields,
       parseError,

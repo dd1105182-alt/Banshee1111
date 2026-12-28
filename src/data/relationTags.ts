@@ -157,6 +157,8 @@ export function getRelationTagDef(label: string): RelationTagDef | undefined {
   return TAG_MAP.get(label.trim().toLowerCase());
 }
 
+export const RELATION_TAG_OPTIONS: RelationTagDef[] = RELATION_TAGS;
+
 export function getRelationTagDescription(label: string): string {
   return (
     getRelationTagDef(label)?.description ??

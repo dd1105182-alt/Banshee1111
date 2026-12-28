@@ -4,6 +4,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Image as ImageIcon,
   Loader2,
   Plus,
   RefreshCw,
@@ -11,9 +12,13 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { ApiProfile, ApiSettings, ProviderPreset } from '../types/index.ts';
+import type { ApiProfile, ApiSettings, ImageApiConfig, ProviderPreset } from '../types/index.ts';
 import { PROVIDER_PRESETS } from '../services/llm/types.ts';
 import { dispatchLlmRequest, fetchProviderModels } from '../services/llm/client.ts';
+import {
+  generateImageWithApi,
+  getEffectiveImageApiConfig,
+} from '../services/imageGenerator.ts';
 
 interface ApiSettingsViewProps {
   apiSettings: ApiSettings;
@@ -45,7 +50,45 @@ export function ApiSettingsView({
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [modelsError, setModelsError] = useState<string>('');
   const [importNotice, setImportNotice] = useState<string>('');
+  const [showImageKey, setShowImageKey] = useState(false);
+  const [imageTestState, setImageTestState] = useState<{
+    status: 'idle' | 'loading' | 'ok' | 'error';
+    message: string;
+    previewUrl?: string;
+  }>({ status: 'idle', message: '' });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const imgCfg = getEffectiveImageApiConfig(apiSettings);
+  const updateImageConfig = (patch: Partial<ImageApiConfig>) => {
+    onUpdate({
+      ...apiSettings,
+      imageApiConfig: {
+        ...imgCfg,
+        ...patch,
+      },
+    });
+  };
+
+  const handleTestImageGen = async () => {
+    setImageTestState({ status: 'loading', message: 'Отправляем тестовый запрос на генерацию…' });
+    const res = await generateImageWithApi(
+      apiSettings,
+      'minimalist anime emblem of a glowing lantern on dark slate background, clean lineart',
+      'text, watermark, blurry',
+    );
+    if (res.ok) {
+      setImageTestState({
+        status: 'ok',
+        message: `Генерация работает (${res.providerLabel}).`,
+        previewUrl: res.dataUrl,
+      });
+    } else {
+      setImageTestState({
+        status: 'error',
+        message: res.error,
+      });
+    }
+  };
 
   const selectedProfile =
     apiSettings.profiles.find((p) => p.id === selectedProfileId) ?? apiSettings.profiles[0];
@@ -639,6 +682,163 @@ export function ApiSettingsView({
                   )}
                 </div>
               </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Image Generation API Settings */}
+      <section className="rounded-xl bg-surface border border-hairline p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-primary flex items-center gap-2">
+              <ImageIcon className="w-4 h-4 text-accent" />
+              Генерация изображений
+            </h2>
+            <p className="text-xs text-secondary mt-0.5">
+              Поддерживает Google Gemini / Imagen и любые OpenAI-совместимые endpoints (<code>/images/generations</code>).
+              При включённом прокси запросы идут через <code>/api/llm-proxy</code>.
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-primary cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={imgCfg.enabled}
+              onChange={(e) => updateImageConfig({ enabled: e.target.checked })}
+            />
+            Включить
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <label className="space-y-1">
+            <span className="text-secondary">Провайдер</span>
+            <select
+              value={imgCfg.provider}
+              onChange={(e) => {
+                const provider = e.target.value as ImageApiConfig['provider'];
+                updateImageConfig({
+                  provider,
+                  modelId:
+                    provider === 'gemini' ? 'imagen-3.0-generate-002' : 'gpt-image-1',
+                  baseUrl:
+                    provider === 'gemini'
+                      ? imgCfg.baseUrl
+                      : imgCfg.baseUrl || 'https://api.openai.com/v1',
+                });
+              }}
+              className="w-full px-3 py-2 rounded-lg bg-elevated border border-hairline text-primary"
+            >
+              <option value="gemini">Google Gemini / Imagen</option>
+              <option value="openai_compatible">OpenAI-compatible (/images/generations)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-secondary">Размер изображения</span>
+            <select
+              value={imgCfg.size}
+              onChange={(e) =>
+                updateImageConfig({ size: e.target.value as ImageApiConfig['size'] })
+              }
+              className="w-full px-3 py-2 rounded-lg bg-elevated border border-hairline text-primary"
+            >
+              <option value="1024x1024">Квадрат (1024×1024)</option>
+              <option value="1024x1792">Портрет (1024×1792 / 9:16)</option>
+              <option value="1792x1024">Сцена (1792×1024 / 16:9)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-secondary">Модель</span>
+            <input
+              value={imgCfg.modelId}
+              onChange={(e) => updateImageConfig({ modelId: e.target.value })}
+              placeholder={imgCfg.provider === 'gemini' ? 'imagen-3.0-generate-002' : 'gpt-image-1'}
+              className="w-full px-3 py-2 rounded-lg bg-elevated border border-hairline text-primary font-mono-data"
+            />
+          </label>
+
+          {imgCfg.provider === 'openai_compatible' && (
+            <label className="space-y-1">
+              <span className="text-secondary">Base URL</span>
+              <input
+                value={imgCfg.baseUrl}
+                onChange={(e) => updateImageConfig({ baseUrl: e.target.value })}
+                placeholder="https://api.openai.com/v1"
+                className="w-full px-3 py-2 rounded-lg bg-elevated border border-hairline text-primary font-mono-data"
+              />
+            </label>
+          )}
+        </div>
+
+        <div className="space-y-2.5 text-xs">
+          <label className="inline-flex items-center gap-2 text-primary cursor-pointer">
+            <input
+              type="checkbox"
+              checked={imgCfg.useActiveKey}
+              onChange={(e) => updateImageConfig({ useActiveKey: e.target.checked })}
+            />
+            Использовать ключ активного профиля API
+          </label>
+
+          {!imgCfg.useActiveKey && (
+            <div className="relative">
+              <input
+                type={showImageKey ? 'text' : 'password'}
+                value={imgCfg.apiKey}
+                onChange={(e) => updateImageConfig({ apiKey: e.target.value })}
+                placeholder="Отдельный API-ключ для генерации изображений"
+                className="w-full pr-10 px-3 py-2 rounded-lg bg-elevated border border-hairline text-primary font-mono-data"
+              />
+              <button
+                type="button"
+                onClick={() => setShowImageKey((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-primary"
+                aria-label="Показать или скрыть ключ"
+              >
+                {showImageKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-hairline">
+          <button
+            type="button"
+            disabled={imageTestState.status === 'loading'}
+            onClick={() => void handleTestImageGen()}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-accent disabled:opacity-60"
+          >
+            {imageTestState.status === 'loading' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ImageIcon className="w-3.5 h-3.5" />
+            )}
+            Проверить генерацию
+          </button>
+          <p className="text-[11px] text-muted max-w-md">
+            Сгенерированные арты хранятся локально в IndexedDB браузера и не вшиваются в JSON-экспорт, чтобы не превысить лимит localStorage.
+          </p>
+        </div>
+
+        {imageTestState.status !== 'idle' && (
+          <div
+            className={`p-3 rounded-lg text-xs flex flex-wrap items-start gap-3 ${
+              imageTestState.status === 'ok'
+                ? 'bg-ok-soft text-ok'
+                : imageTestState.status === 'error'
+                  ? 'bg-danger-soft text-danger'
+                  : 'bg-elevated text-secondary'
+            }`}
+          >
+            <div className="flex-1 min-w-[180px]">{imageTestState.message}</div>
+            {imageTestState.previewUrl && (
+              <img
+                src={imageTestState.previewUrl}
+                alt="Тестовый арт"
+                className="w-16 h-16 rounded-lg object-cover border border-hairline shrink-0"
+              />
             )}
           </div>
         )}

@@ -20,6 +20,20 @@ import { sendWithFallback } from './llm/client.ts';
 import { safeJsonParse } from './llm/safeJson.ts';
 import type { LlmMessage } from './llm/types.ts';
 import { DEFAULT_WORLD_REALISM_SETTINGS, sanitizeWorldRealism } from './worldSwitches.ts';
+import { buildDefaultCreationSchema, sanitizeCreationSchema } from './creationSchema.ts';
+import {
+  DEFAULT_ART_STYLE,
+  DEFAULT_CULTURE,
+  DEFAULT_ECONOMY,
+  DEFAULT_NEGATIVE_PROMPT,
+  DEFAULT_POWER_SYSTEM,
+  sanitizeCanonMode,
+  sanitizeCulture,
+  sanitizeEconomy,
+  sanitizePowerSystem,
+  sanitizeVows,
+  sanitizeWorldExtensions,
+} from './worldPresets.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -96,7 +110,7 @@ export const DEFAULT_WORLD_MODULES: CampaignModules = {
 
 export function createDefaultWorldTemplate(): WorldSchema {
   const startLocId = makeId('loc');
-  return {
+  const resultWorld: WorldSchema = {
     id: makeId('world'),
     title: 'Новый мир',
     subtitle: 'Авторский сеттинг',
@@ -197,7 +211,26 @@ export function createDefaultWorldTemplate(): WorldSchema {
       realismSettings: { ...DEFAULT_WORLD_REALISM_SETTINGS },
     },
     agentRules: '',
+    powerSystem: {
+      ...DEFAULT_POWER_SYSTEM,
+      tiers: DEFAULT_POWER_SYSTEM.tiers.map((t) => ({ ...t })),
+    },
+    economy: {
+      ...DEFAULT_ECONOMY,
+      currencies: DEFAULT_ECONOMY.currencies.map((c) => ({ ...c })),
+    },
+    vows: [],
+    worldExtensions: [],
+    culture: { ...DEFAULT_CULTURE },
+    canonMode: 'free_remix',
+    artStyle: DEFAULT_ART_STYLE,
+    negativePrompt: DEFAULT_NEGATIVE_PROMPT,
     updatedAt: new Date().toISOString(),
+  };
+  const baseTemplate = resultWorld;
+  return {
+    ...baseTemplate,
+    creationSchema: buildDefaultCreationSchema(baseTemplate),
   };
 }
 
@@ -344,6 +377,15 @@ export function migrateWorldSchema(raw: unknown, idx = 0): { world: WorldSchema;
         storages: Array.isArray(l.storages)
           ? (l.storages.filter(isRecord) as unknown as WorldLocation['storages'])
           : undefined,
+        anomaly: typeof l.anomaly === 'string' && l.anomaly.trim() ? l.anomaly.trim() : undefined,
+        dangerLevel:
+          l.dangerLevel === 'safe' ||
+          l.dangerLevel === 'caution' ||
+          l.dangerLevel === 'dangerous' ||
+          l.dangerLevel === 'deadly'
+            ? l.dangerLevel
+            : undefined,
+        rumorHint: typeof l.rumorHint === 'string' && l.rumorHint.trim() ? l.rumorHint.trim() : undefined,
       }))
     : undefined;
 
@@ -353,9 +395,17 @@ export function migrateWorldSchema(raw: unknown, idx = 0): { world: WorldSchema;
         name: asString(f.name, `Фракция ${fIdx + 1}`),
         summary: asString(f.summary, ''),
         attitude: Math.min(Math.max(Math.round(asNumber(f.attitude, 0)), -100), 100),
+        playerReputation:
+          typeof f.playerReputation === 'number' && Number.isFinite(f.playerReputation)
+            ? Math.min(Math.max(Math.round(f.playerReputation), -100), 100)
+            : 0,
         influence: Math.min(Math.max(Math.round(asNumber(f.influence, 40)), 0), 100),
         goal: asString(f.goal, ''),
         status: asString(f.status, 'Активна'),
+        internalRift:
+          typeof f.internalRift === 'string' && f.internalRift.trim() ? f.internalRift.trim() : undefined,
+        outsiderStance:
+          typeof f.outsiderStance === 'string' && f.outsiderStance.trim() ? f.outsiderStance.trim() : undefined,
       }))
     : undefined;
 
@@ -423,6 +473,25 @@ export function migrateWorldSchema(raw: unknown, idx = 0): { world: WorldSchema;
     agentRules: typeof raw.agentRules === 'string' ? raw.agentRules : undefined,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
   };
+
+  world.creationSchema = raw.creationSchema
+    ? sanitizeCreationSchema(raw.creationSchema, world)
+    : buildDefaultCreationSchema(world);
+  world.powerSystem = sanitizePowerSystem(raw.powerSystem);
+  world.economy = sanitizeEconomy(raw.economy, world.currencyName);
+  world.vows = sanitizeVows(raw.vows);
+  world.worldExtensions = sanitizeWorldExtensions(raw.worldExtensions);
+  world.culture = sanitizeCulture(raw.culture);
+  world.canonMode = sanitizeCanonMode(raw.canonMode);
+  world.canonNotes = typeof raw.canonNotes === 'string' ? raw.canonNotes : undefined;
+  world.artStyle =
+    typeof raw.artStyle === 'string' && raw.artStyle.trim()
+      ? raw.artStyle.trim()
+      : DEFAULT_ART_STYLE;
+  world.negativePrompt =
+    typeof raw.negativePrompt === 'string' && raw.negativePrompt.trim()
+      ? raw.negativePrompt.trim()
+      : DEFAULT_NEGATIVE_PROMPT;
 
   return { world, migrated };
 }
@@ -664,7 +733,7 @@ export async function parseWorldFromTextWithGm(
       role: 'system',
       content: [
         'Разбери текстовое описание игрового мира (Banshee/RPG) в строгий JSON-объект WorldSchema.',
-        'Верни ТОЛЬКО JSON вида: {"title":"...","subtitle":"...","genre":"...","tone":"...","description":"...","calendarName":"...","months":["..."],"startingYear":1,"currencyName":"...","agentRules":"...","startingLocations":[{"name":"...","region":"...","description":"...","atmosphere":"..."}],"startingFactions":[{"name":"...","summary":"...","attitude":0,"influence":50,"goal":"..."}],"resources":[{"key":"coins","name":"...","unit":"...","min":0,"max":500,"initial":25,"description":"..."}],"techniques":[{"name":"...","category":"...","cost":"...","description":"..."}]}',
+        'Верни ТОЛЬКО JSON вида: {"title":"...","subtitle":"...","genre":"...","tone":"...","description":"...","calendarName":"...","months":["..."],"startingYear":1,"currencyName":"...","canonMode":"parallel_canon|free_remix","artStyle":"...","negativePrompt":"...","agentRules":"...","stats":[{"key":"...","name":"...","min":1,"max":60,"defaultValue":4,"description":"..."}],"skills":[{"key":"...","name":"...","statKey":"...","description":"..."}],"powerSystem":{"coreName":"...","resourceName":"...","cost":"...","restrictions":"...","activationMethods":"...","rareExceptions":"...","scaleRule":"...","tiers":[{"id":"t1","name":"...","description":"...","d100Modifier":0}]},"economy":{"currencies":[{"id":"c1","name":"...","unit":"...","description":"...","isRare":false}],"debtRule":"...","tradeNotes":"..."},"vows":[{"id":"v1","title":"...","rule":"...","penalty":"...","severity":"major"}],"worldExtensions":[{"id":"e1","key":"...","title":"...","category":"...","isSecret":false,"content":"...","keywords":["..."]}],"culture":{"titles":"...","taboos":"...","outsiderAndMutationStance":"...","dailyLifeNotes":"..."},"creationSchema":{"statTiers":[{"min":0,"max":5,"label":"Новичок","description":"..."}],"origins":[],"combatStyles":[],"weaknesses":[]},"startingLocations":[{"name":"...","region":"...","description":"...","atmosphere":"...","dangerLevel":"safe|caution|dangerous|deadly","anomaly":"...","rumorHint":"..."}],"startingFactions":[{"name":"...","summary":"...","attitude":0,"playerReputation":0,"influence":50,"goal":"...","internalRift":"...","outsiderStance":"..."}],"resources":[],"techniques":[]}',
       ].join('\n'),
     },
     { role: 'user', content: rawText.slice(0, 6000) },

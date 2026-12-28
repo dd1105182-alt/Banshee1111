@@ -645,6 +645,7 @@ export function CharactersTab({
                   <CharacterFullEditor
                     character={active}
                     allCharacters={campaign.characters}
+                    world={world}
                     worldCruelty={campaign.modules.realismSettings?.worldCrueltyAndThreats ?? 25}
                     allowPhysiqueStatBonus={Boolean(
                       campaign.modules.realismSettings?.allowPhysiqueStatBonus,

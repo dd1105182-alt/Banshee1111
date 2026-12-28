@@ -7,10 +7,13 @@ import {
   type CharacterProfile,
   type CustomWorldParamReviewStatus,
   type GmBalanceReview,
+  type ImageApiConfig,
+  type MediaAttachment,
   type ReadingSettings,
 } from '../types/index.ts';
 import { INITIAL_STATE } from '../data/seedState.ts';
 import { migrateWorldSchema } from './worlds.ts';
+import { DEFAULT_IMAGE_API_CONFIG } from './imageGenerator.ts';
 import { isSafeAvatarUrl } from './avatar.ts';
 import { sanitizeWorldRealism } from './worldSwitches.ts';
 import {
@@ -350,6 +353,11 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
               : [],
             note: typeof entry.note === 'string' ? entry.note : undefined,
             isSecret: typeof entry.isSecret === 'boolean' ? entry.isSecret : undefined,
+            trust:
+              typeof entry.trust === 'number' && Number.isFinite(entry.trust)
+                ? Math.min(100, Math.max(-100, Math.round(entry.trust)))
+                : undefined,
+            locked: typeof entry.locked === 'boolean' ? entry.locked : undefined,
           }))
       : undefined,
     family: Array.isArray(raw.family)
@@ -386,6 +394,20 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
             (entry): entry is [string, boolean] => typeof entry[1] === 'boolean',
           ),
         )
+      : undefined,
+    originId: typeof raw.originId === 'string' ? raw.originId : undefined,
+    combatStyleId: typeof raw.combatStyleId === 'string' ? raw.combatStyleId : undefined,
+    weaknessId: typeof raw.weaknessId === 'string' ? raw.weaknessId : undefined,
+    progressionXp: isRecord(raw.progressionXp)
+      ? Object.fromEntries(
+          Object.entries(raw.progressionXp).filter(
+            (entry): entry is [string, number] =>
+              typeof entry[1] === 'number' && Number.isFinite(entry[1]),
+          ),
+        )
+      : undefined,
+    attachments: Array.isArray(raw.attachments)
+      ? (raw.attachments.filter(isRecord) as unknown as CharacterProfile['attachments'])
       : undefined,
   };
 }
@@ -531,12 +553,25 @@ export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; mi
         influence: Math.min(Math.max(asNumber(fac.influence, 30), 0), 100),
         status: asString(fac.status, ''),
         locationId,
+        internalRift: typeof fac.internalRift === 'string' ? fac.internalRift : undefined,
+        outsiderStance: typeof fac.outsiderStance === 'string' ? fac.outsiderStance : undefined,
+        playerReputation:
+          typeof fac.playerReputation === 'number' && Number.isFinite(fac.playerReputation)
+            ? Math.min(100, Math.max(-100, Math.round(fac.playerReputation)))
+            : undefined,
       };
     });
 
-  const turns = (asArray<Campaign['turns'][number]>(raw.turns, []) as unknown[]).filter(
-    (item): item is Campaign['turns'][number] => isRecord(item) && typeof item.text === 'string',
-  );
+  const turns = (asArray<Campaign['turns'][number]>(raw.turns, []) as unknown[])
+    .filter((item): item is Campaign['turns'][number] => isRecord(item) && typeof item.text === 'string')
+    .map((t) => {
+      if (!Array.isArray(t.attachments)) return t;
+      const validAttachments: MediaAttachment[] = t.attachments.filter(
+        (a): a is MediaAttachment =>
+          isRecord(a) && typeof a.id === 'string' && typeof a.indexedDbKey === 'string',
+      );
+      return { ...t, attachments: validAttachments };
+    });
   const computedTurnCount =
     typeof raw.turnCount === 'number' && Number.isFinite(raw.turnCount)
       ? Math.max(0, raw.turnCount)
@@ -874,6 +909,23 @@ export function migrateState(raw: unknown): { state: AppState; migrated: boolean
         useCustomGmProfile: asBoolean(rawApi?.useCustomGmProfile, INITIAL_STATE.apiSettings.useCustomGmProfile),
         gmProfileId,
         allowMockFallback: asBoolean(rawApi?.allowMockFallback, INITIAL_STATE.apiSettings.allowMockFallback),
+        imageApiConfig: ((): ImageApiConfig => {
+          const rawImg = isRecord(rawApi?.imageApiConfig) ? rawApi.imageApiConfig : null;
+          if (!rawImg) return { ...DEFAULT_IMAGE_API_CONFIG };
+          const provider: ImageApiConfig['provider'] =
+            rawImg.provider === 'openai_compatible' ? 'openai_compatible' : 'gemini';
+          const size: ImageApiConfig['size'] =
+            rawImg.size === '1024x1792' || rawImg.size === '1792x1024' ? rawImg.size : '1024x1024';
+          return {
+            enabled: asBoolean(rawImg.enabled, DEFAULT_IMAGE_API_CONFIG.enabled),
+            provider,
+            useActiveKey: asBoolean(rawImg.useActiveKey, DEFAULT_IMAGE_API_CONFIG.useActiveKey),
+            baseUrl: asString(rawImg.baseUrl, DEFAULT_IMAGE_API_CONFIG.baseUrl),
+            apiKey: asString(rawImg.apiKey, DEFAULT_IMAGE_API_CONFIG.apiKey),
+            modelId: asString(rawImg.modelId, DEFAULT_IMAGE_API_CONFIG.modelId),
+            size,
+          };
+        })(),
       },
       readingSettings: reading,
       worlds,
@@ -996,6 +1048,8 @@ export function exportStateAsJson(state: AppState, filename?: string): void {
         ...camp,
         characters: sanitizeCharactersForExport(camp.characters),
       })),
+      mediaStorageNote:
+        'Сгенерированные изображения хранятся локально в IndexedDB (banshee_media_db_v1) и не включены в JSON-экспорт, чтобы не переполнять localStorage.',
       schemaVersion: SCHEMA_VERSION,
     },
     filename ?? `banshee-backup-${datePart}.json`,
@@ -1035,6 +1089,8 @@ export function exportCampaignAsJson(campaign: Campaign): void {
       schemaVersion: SCHEMA_VERSION,
       kind: 'banshee_campaign_backup',
       exportedAt: new Date().toISOString(),
+      mediaStorageNote:
+        'Сгенерированные изображения хранятся локально в IndexedDB (banshee_media_db_v1) и не включены в JSON-экспорт, чтобы не переполнять localStorage.',
       campaign: normalizedExport,
     },
     `banshee-campaign-${safeSlug}-${datePart}.json`,

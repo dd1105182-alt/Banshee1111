@@ -370,10 +370,12 @@ export default function App() {
               {subTab === 'play' && (
                 <GameTableView
                   campaign={activeCampaign}
+                  world={activeWorld}
                   apiSettings={state.apiSettings}
                   readingSettings={state.readingSettings}
                   onUpdateCampaign={updateCampaign}
                   onOpenGmChat={() => setRoute('gm-chat')}
+                  onOpenApiSettings={() => setRoute('api-settings')}
                   onOpenCharacter={(charId) => {
                     setFocusCharId(charId);
                     setSubTab('characters');

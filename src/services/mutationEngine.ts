@@ -42,6 +42,10 @@ import {
   sanitizeMaritalStatus,
   sanitizePartnersCount,
 } from '../data/fetishCatalog.ts';
+import {
+  applyAsymmetricTrustDelta,
+  buildFullNpcFromSchema,
+} from './creationSchema.ts';
 
 const ALLOWED_OP_TYPES = new Set<GmOperationType>([
   'character.upsert',
@@ -780,7 +784,49 @@ function applySingleOperation(
                 : sanitizeBodyMeasurements(p.bodyMeasurements) ?? existing.bodyMeasurements
               : existing.bodyMeasurements,
           relations: Array.isArray(p.relations)
-            ? (p.relations as CharacterProfile['relations'])
+            ? (() => {
+                const prevList = existing.relations ?? [];
+                const merged = [...prevList];
+                for (const rawRel of p.relations) {
+                  if (!isRecord(rawRel) || typeof rawRel.targetId !== 'string') continue;
+                  const targetId = rawRel.targetId.trim();
+                  if (!targetId) continue;
+                  const idx = merged.findIndex((r) => r.targetId === targetId);
+                  if (idx >= 0 && merged[idx].locked) {
+                    // Protected by manual lock — never auto-overwrite
+                    continue;
+                  }
+                  const prevTrust = idx >= 0 ? (merged[idx].trust ?? 0) : 0;
+                  const nextTrust =
+                    typeof rawRel.trustDelta === 'number' && Number.isFinite(rawRel.trustDelta)
+                      ? applyAsymmetricTrustDelta(prevTrust, rawRel.trustDelta)
+                      : typeof rawRel.trust === 'number' && Number.isFinite(rawRel.trust)
+                        ? applyAsymmetricTrustDelta(
+                            prevTrust,
+                            rawRel.trust - prevTrust,
+                          )
+                        : prevTrust;
+                  const facets = Array.isArray(rawRel.facets)
+                    ? rawRel.facets
+                        .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+                        .slice(0, 3)
+                    : idx >= 0
+                      ? merged[idx].facets
+                      : ['Знаком'];
+                  const nextRel = {
+                    id: idx >= 0 ? merged[idx].id : (typeof rawRel.id === 'string' ? rawRel.id : makeId('rel')),
+                    targetId,
+                    facets,
+                    note: typeof rawRel.note === 'string' ? rawRel.note : idx >= 0 ? merged[idx].note : undefined,
+                    isSecret: typeof rawRel.isSecret === 'boolean' ? rawRel.isSecret : idx >= 0 ? merged[idx].isSecret : undefined,
+                    trust: nextTrust,
+                    locked: idx >= 0 ? merged[idx].locked : false,
+                  };
+                  if (idx >= 0) merged[idx] = nextRel;
+                  else merged.push(nextRel);
+                }
+                return merged;
+              })()
             : existing.relations,
           schedule: Array.isArray(p.schedule)
             ? (p.schedule as CharacterProfile['schedule'])
@@ -836,12 +882,10 @@ function applySingleOperation(
             ),
           )
         : {};
-      const newNpc: CharacterProfile = {
+      const baseNpc = buildFullNpcFromSchema(undefined, {
         id: makeId('npc'),
         name,
         title: typeof p.title === 'string' ? p.title : 'Персонаж мира',
-        isPlayer: false,
-        role: 'npc',
         inParty: Boolean(p.inParty),
         inScene: p.inScene !== false,
         portraitUrl: typeof p.portraitUrl === 'string' ? p.portraitUrl : '',
@@ -849,22 +893,19 @@ function applySingleOperation(
         personality: typeof p.personality === 'string' ? p.personality : '',
         appearance: typeof p.appearance === 'string' ? p.appearance : '',
         wound: toWound(p.wound) ?? 'healthy',
-        worldParams: {},
         stats: newStats,
         skills: newSkills,
-        equipment: {},
-        inventory: [],
-        resources: [],
-        techniques: [],
-        effects: [],
         relationship: typeof p.relationship === 'string' ? p.relationship : 'Нейтральный (0)',
         notes: typeof p.notes === 'string' ? p.notes : '',
         locationId: typeof p.locationId === 'string' ? p.locationId : campaign.currentLocationId,
         alive: typeof p.alive === 'boolean' ? p.alive : true,
+      }, { locationId: campaign.currentLocationId });
+      const newNpc: CharacterProfile = {
+        ...baseNpc,
         importance:
           p.importance === 'background' || p.importance === 'secondary' || p.importance === 'key'
             ? p.importance
-            : undefined,
+            : baseNpc.importance,
         gender: typeof p.gender === 'string' ? p.gender : undefined,
         birthDate: typeof p.birthDate === 'string' ? p.birthDate : undefined,
         species:
@@ -886,11 +927,11 @@ function applySingleOperation(
         attractiveness:
           typeof p.attractiveness === 'number' && Number.isFinite(p.attractiveness)
             ? Math.min(100, Math.max(0, Math.round(p.attractiveness)))
-            : undefined,
+            : baseNpc.attractiveness,
         opennessStyle:
           typeof p.opennessStyle === 'number' && Number.isFinite(p.opennessStyle)
             ? Math.min(100, Math.max(0, Math.round(p.opennessStyle)))
-            : undefined,
+            : baseNpc.opennessStyle,
         physique: typeof p.physique === 'string' ? p.physique : undefined,
         physiqueBonus: typeof p.physiqueBonus === 'string' ? p.physiqueBonus : undefined,
         intimacyPreferences:
@@ -928,7 +969,7 @@ function applySingleOperation(
         fetishes: Array.isArray(p.fetishes)
           ? p.fetishes.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
           : undefined,
-        bodySensitivity: sanitizeBodySensitivity(p.bodySensitivity),
+        bodySensitivity: sanitizeBodySensitivity(p.bodySensitivity) ?? baseNpc.bodySensitivity,
         isVirgin: sanitizeIsVirgin(p.isVirgin),
         partnersCount: sanitizePartnersCount(p.partnersCount),
         sexualHistoryNote:
@@ -936,11 +977,13 @@ function applySingleOperation(
             ? p.sexualHistoryNote.trim()
             : undefined,
         sexualHistorySecret:
-          typeof p.sexualHistorySecret === 'boolean' ? p.sexualHistorySecret : undefined,
-        bodyMeasurements: sanitizeBodyMeasurements(p.bodyMeasurements),
+          typeof p.sexualHistorySecret === 'boolean'
+            ? p.sexualHistorySecret
+            : baseNpc.sexualHistorySecret,
+        bodyMeasurements: sanitizeBodyMeasurements(p.bodyMeasurements) ?? baseNpc.bodyMeasurements,
         relations: Array.isArray(p.relations)
           ? (p.relations as CharacterProfile['relations'])
-          : undefined,
+          : baseNpc.relations,
         family: Array.isArray(p.family)
           ? (p.family
               .filter(isRecord)

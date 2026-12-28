@@ -36,6 +36,13 @@ import {
 } from '../services/worlds.ts';
 import { HelpTip } from './StartRulesPanel.tsx';
 import { WorldRealismPanel } from './WorldRealismPanel.tsx';
+import {
+  CanonCultureTab,
+  EconomyVowsTab,
+  PowerSystemTab,
+  StyleJsonTab,
+} from './WorldEditorSections.tsx';
+import { WORLD_PRESETS } from '../services/worldPresets.ts';
 
 const WORLD_RULE_SHORT_DESC: Record<keyof CampaignModules['worldRuleToggles'], string> = {
   antiMetagame: 'Убирает всезнание NPC/фракций и не раскрывает имена незнакомцев раньше времени.',
@@ -56,7 +63,7 @@ interface WorldEditorModalProps {
   onNotice?: (msg: string) => void;
 }
 
-type EditorTab = 'base' | 'locations' | 'factions' | 'calendar' | 'modules' | 'abilities';
+type EditorTab = 'base' | 'power' | 'factions' | 'economy' | 'canon' | 'locations' | 'style';
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -359,12 +366,13 @@ export function WorldEditorModal({
         <div className="px-5 py-2.5 border-b border-hairline flex gap-1.5 overflow-x-auto no-scrollbar shrink-0 bg-canvas">
           {(
             [
-              { id: 'base', label: 'Основное' },
-              { id: 'locations', label: `Локации (${locations.length})` },
-              { id: 'factions', label: `Фракции (${factions.length})` },
-              { id: 'calendar', label: 'Календарь и ресурсы' },
-              { id: 'modules', label: 'Модули и правила' },
-              { id: 'abilities', label: `Умения и эффекты (${techniques.length + effects.length})` },
+              { id: 'base', label: 'База' },
+              { id: 'power', label: `Силовая система (${techniques.length})` },
+              { id: 'factions', label: `Фракции и законы (${factions.length})` },
+              { id: 'economy', label: `Экономика и клятвы (${(world.vows ?? []).length})` },
+              { id: 'canon', label: `Канон и события (${(world.worldExtensions ?? []).length})` },
+              { id: 'locations', label: `Локации и связи (${locations.length})` },
+              { id: 'style', label: 'Стиль и JSON' },
             ] as { id: EditorTab; label: string }[]
           ).map((item) => (
             <button
@@ -386,6 +394,36 @@ export function WorldEditorModal({
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {tab === 'base' && (
             <div className="space-y-4">
+              <div className="p-3.5 rounded-xl bg-surface border border-hairline space-y-2">
+                <p className="text-xs font-medium text-primary">Быстрый старт: готовые пресеты мира</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {WORLD_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        const built = preset.build();
+                        setWorld((prev) => ({
+                          ...built,
+                          id: prev.id,
+                          isCustom: true,
+                        }));
+                        setMonthsText(built.months.join(', '));
+                        onNotice?.(`Загружен пресет «${built.title}». Проверьте вкладки перед сохранением.`);
+                      }}
+                      className="text-left p-2.5 rounded-lg border border-hairline bg-elevated hover:bg-theme-hover text-xs transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-1.5 font-medium text-primary">
+                        <Sparkles className="w-3.5 h-3.5 text-accent" />
+                        {preset.label}
+                      </span>
+                      <span className="block text-[11px] text-muted mt-0.5 leading-snug">
+                        {preset.description}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <label className="space-y-1 text-xs">
                   <span className="text-muted">Название мира</span>
@@ -545,6 +583,68 @@ export function WorldEditorModal({
                     className="w-full px-3 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
                   />
 
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <select
+                      value={loc.dangerLevel ?? 'safe'}
+                      onChange={(e) =>
+                        updateLocation(loc.id, {
+                          dangerLevel: e.target.value as WorldLocation['dangerLevel'],
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
+                    >
+                      <option value="safe">Безопасно</option>
+                      <option value="caution">Осторожно</option>
+                      <option value="dangerous">Опасно</option>
+                      <option value="deadly">Смертельно</option>
+                    </select>
+                    <input
+                      value={loc.anomaly ?? ''}
+                      onChange={(e) => updateLocation(loc.id, { anomaly: e.target.value })}
+                      placeholder="Аномалия / правило локации"
+                      className="px-2.5 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
+                    />
+                    <input
+                      value={loc.rumorHint ?? ''}
+                      onChange={(e) => updateLocation(loc.id, { rumorHint: e.target.value })}
+                      placeholder="Слух / зацепка"
+                      className="px-2.5 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-muted">Связи с другими локациями (ID через запятую или клик):</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {locations
+                        .filter((other) => other.id !== loc.id)
+                        .map((other) => {
+                          const linked = (loc.connections ?? []).includes(other.id);
+                          return (
+                            <button
+                              key={other.id}
+                              type="button"
+                              onClick={() => {
+                                const current = loc.connections ?? [];
+                                updateLocation(loc.id, {
+                                  connections: linked
+                                    ? current.filter((c) => c !== other.id)
+                                    : [...current, other.id],
+                                });
+                              }}
+                              className={`px-2 py-0.5 rounded-md border text-[11px] transition-colors ${
+                                linked
+                                  ? 'border-[var(--accent)] bg-accent-soft text-accent font-medium'
+                                  : 'border-hairline bg-elevated text-secondary hover:text-primary'
+                              }`}
+                            >
+                              {linked ? '↔ ' : '+ '}
+                              {other.name}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+
                   <div className="pt-2 border-t border-hairline space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-muted font-medium">Хранилища ({loc.storages?.length ?? 0})</span>
@@ -701,14 +801,54 @@ export function WorldEditorModal({
                         />
                       </label>
                     </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        value={fac.internalRift ?? ''}
+                        onChange={(e) => updateFaction(fac.id, { internalRift: e.target.value })}
+                        placeholder="Внутренний раскол / конфликт"
+                        className="px-3 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
+                      />
+                      <input
+                        value={fac.outsiderStance ?? ''}
+                        onChange={(e) => updateFaction(fac.id, { outsiderStance: e.target.value })}
+                        placeholder="Отношение к чужакам"
+                        className="px-3 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
+                      />
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-muted flex items-center justify-between">
+                        <span>Репутация игрока у фракции</span>
+                        <span className="font-mono-data text-primary">{fac.playerReputation ?? fac.attitude}</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={-100}
+                        max={100}
+                        value={fac.playerReputation ?? fac.attitude}
+                        onChange={(e) =>
+                          updateFaction(fac.id, { playerReputation: Number(e.target.value) })
+                        }
+                        className="w-full accent-[var(--accent)]"
+                      />
+                    </label>
                   </div>
                 ))
               )}
             </div>
           )}
 
-          {tab === 'calendar' && (
+          {tab === 'canon' && (
             <div className="space-y-5 text-xs">
+              <CanonCultureTab
+                world={world}
+                onChangeCanon={(canonMode, canonNotes) =>
+                  setWorld((prev) => ({ ...prev, canonMode, canonNotes }))
+                }
+                onChangeCulture={(culture) => setWorld((prev) => ({ ...prev, culture }))}
+                onChangeExtensions={(worldExtensions) =>
+                  setWorld((prev) => ({ ...prev, worldExtensions }))
+                }
+              />
               <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3">
                 <p className="text-sm font-medium text-primary">Календарь мира</p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -783,7 +923,16 @@ export function WorldEditorModal({
                   </label>
                 </div>
               </div>
+            </div>
+          )}
 
+          {tab === 'economy' && (
+            <div className="space-y-5 text-xs">
+              <EconomyVowsTab
+                world={world}
+                onChangeEconomy={(economy) => setWorld((prev) => ({ ...prev, economy }))}
+                onChangeVows={(vows) => setWorld((prev) => ({ ...prev, vows }))}
+              />
               <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-medium text-primary">Валюта и счётчики ресурсов</p>
@@ -869,8 +1018,8 @@ export function WorldEditorModal({
             </div>
           )}
 
-          {tab === 'modules' && (
-            <div className="space-y-4 text-xs">
+          {tab === 'factions' && (
+            <div className="space-y-4 text-xs pt-2 border-t border-hairline">
               <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-sm font-medium text-primary">Базовые модули и переключатели мира</p>
@@ -1230,8 +1379,12 @@ export function WorldEditorModal({
             </div>
           )}
 
-          {tab === 'abilities' && (
+          {tab === 'power' && (
             <div className="space-y-5 text-xs">
+              <PowerSystemTab
+                world={world}
+                onChange={(powerSystem) => setWorld((prev) => ({ ...prev, powerSystem }))}
+              />
               <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3">
                 <div className="flex items-center justify-between">
                   <p className="text-sm font-medium text-primary">Стартовые умения ({techniques.length})</p>
@@ -1378,6 +1531,21 @@ export function WorldEditorModal({
                 )}
               </div>
             </div>
+          )}
+
+          {tab === 'style' && (
+            <StyleJsonTab
+              world={world}
+              onChangeStyle={(artStyle, negativePrompt) =>
+                setWorld((prev) => ({ ...prev, artStyle, negativePrompt }))
+              }
+              onApplyPreset={(built) => {
+                setWorld((prev) => ({ ...built, id: prev.id, isCustom: true }));
+                setMonthsText(built.months.join(', '));
+                onNotice?.(`Загружен пресет «${built.title}». Проверьте вкладки перед сохранением.`);
+              }}
+              onNotice={onNotice}
+            />
           )}
         </div>
 

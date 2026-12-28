@@ -14,6 +14,7 @@ import {
   duplicateWorld,
   exportWorldAsJson,
 } from '../services/worlds.ts';
+import { downloadCharacterTemplateJson } from '../services/characterJsonImport.ts';
 import { SafeBackdrop } from './shared/AvatarFallback.tsx';
 import { WorldEditorModal } from './WorldEditorModal.tsx';
 
@@ -233,6 +234,17 @@ export function HubView({
                   >
                     Создать лист персонажа
                     <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadCharacterTemplateJson(world);
+                      onNotice?.(`Скачан пример персонажа (JSON) для мира «${world.title}».`);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg border border-hairline bg-surface hover:bg-theme-hover text-secondary hover:text-primary transition-colors"
+                  >
+                    <Download className="w-3 h-3" />
+                    Скачать пример персонажа (JSON)
                   </button>
 
                   <div className="flex flex-wrap items-center gap-1.5">

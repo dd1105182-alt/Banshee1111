@@ -51,6 +51,12 @@ import {
   CollapsibleModulesPanel,
   DifficultyAndIronManPanel,
 } from './StartRulesPanel.tsx';
+import { GuidedBuilderMode } from './GuidedBuilderMode.tsx';
+import {
+  clampNumber,
+  getEffectiveCreationSchema,
+  getStatMasteryInfo,
+} from '../services/creationSchema.ts';
 
 const STEPS = [
   'Имя и лицо',
@@ -84,7 +90,9 @@ export function CharacterBuilderView({
   onCancel,
   onComplete,
 }: CharacterBuilderViewProps) {
+  const [builderMode, setBuilderMode] = useState<'guided' | 'manual'>('manual');
   const [step, setStep] = useState(0);
+  const creationSchema = useMemo(() => getEffectiveCreationSchema(world), [world]);
   const [techCategory, setTechCategory] = useState('Все');
   const [techSearch, setTechSearch] = useState('');
   const [customSelected, setCustomSelected] = useState<Record<string, boolean>>({});
@@ -316,9 +324,13 @@ export function CharacterBuilderView({
 
   const adjustStat = (key: string, delta: number, min: number, max: number) => {
     const current = draft.stats[key] ?? min;
-    const next = current + delta;
-    if (next < min || next > max) return;
-    if (delta > 0 && statsRemaining <= 0) return;
+    const next = clampNumber(current + delta, min, max);
+    if (next === current) return;
+    setDraft((prev) => ({ ...prev, stats: { ...prev.stats, [key]: next } }));
+  };
+
+  const setStatValue = (key: string, value: number, min: number, max: number) => {
+    const next = clampNumber(Math.round(Number.isFinite(value) ? value : min), min, max);
     setDraft((prev) => ({ ...prev, stats: { ...prev.stats, [key]: next } }));
   };
 
@@ -502,25 +514,55 @@ export function CharacterBuilderView({
         </button>
       </div>
 
-      {/* Step bar */}
-      <div className="flex items-center gap-1 overflow-x-auto pb-2">
-        {STEPS.map((label, idx) => (
-          <button
-            key={label}
-            type="button"
-            onClick={() => setStep(idx)}
-            className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-              idx === step
-                ? 'bg-accent font-medium'
-                : idx < step
-                  ? 'bg-elevated text-primary'
-                  : 'text-muted hover:text-primary hover:bg-surface'
-            }`}
-          >
-            {idx + 1}. {label}
-          </button>
-        ))}
+      {/* Mode switcher: Guided vs Manual sharing the same draft */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setBuilderMode('guided')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border transition-colors ${
+            builderMode === 'guided'
+              ? 'border-accent bg-accent'
+              : 'border-hairline bg-surface hover:bg-elevated text-secondary hover:text-primary'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          По шагам и выборам
+        </button>
+        <button
+          type="button"
+          onClick={() => setBuilderMode('manual')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border transition-colors ${
+            builderMode === 'manual'
+              ? 'border-accent bg-accent'
+              : 'border-hairline bg-surface hover:bg-elevated text-secondary hover:text-primary'
+          }`}
+        >
+          <Pencil className="w-3.5 h-3.5" />
+          Полностью сам (вручную)
+        </button>
       </div>
+
+      {/* Step bar (Manual mode) */}
+      {builderMode === 'manual' && (
+        <div className="flex items-center gap-1 overflow-x-auto pb-2">
+          {STEPS.map((label, idx) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => setStep(idx)}
+              className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                idx === step
+                  ? 'bg-accent font-medium'
+                  : idx < step
+                    ? 'bg-elevated text-primary'
+                    : 'text-muted hover:text-primary hover:bg-surface'
+              }`}
+            >
+              {idx + 1}. {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* JSON template download & import bar */}
       <div className="p-3.5 rounded-xl bg-surface border border-hairline space-y-2.5 text-xs">
@@ -624,6 +666,19 @@ export function CharacterBuilderView({
         )}
       </div>
 
+      {builderMode === 'guided' ? (
+        <div className="bg-surface border border-hairline rounded-2xl p-6 sm:p-8 min-h-[380px]">
+          <GuidedBuilderMode
+            world={world}
+            draft={draft}
+            apiSettings={apiSettings}
+            onUpdateDraft={(updater) => setDraft(updater)}
+            onSwitchToManual={() => setBuilderMode('manual')}
+            onComplete={onComplete}
+          />
+        </div>
+      ) : (
+      <>
       {/* Step Content */}
       <div className="bg-surface border border-hairline rounded-2xl p-6 sm:p-8 min-h-[380px]">
         {step === 0 && (
@@ -983,40 +1038,80 @@ export function CharacterBuilderView({
 
         {step === 3 && (
           <div className="space-y-5">
-            <div className="flex items-center justify-between border-b border-hairline pb-4">
-              <p className="text-sm text-secondary">Распределите свободные очки характеристик из схемы мира.</p>
-              <p className="text-sm font-mono-data text-primary">
-                Осталось очков: <span className="text-accent font-semibold">{statsRemaining}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-4">
+              <p className="text-sm text-secondary">
+                Прямой ввод или кнопки +/− для каждой характеристики (с учётом границ и рангов мастерства мира).
+              </p>
+              <p className="text-xs font-mono-data text-primary">
+                Рекомендованный остаток очков:{' '}
+                <span className={statsRemaining >= 0 ? 'text-accent font-semibold' : 'text-warning font-semibold'}>
+                  {statsRemaining}
+                </span>
               </p>
             </div>
             <div className="divide-y divide-[var(--border-hairline)]">
-              {world.stats.map((stat) => {
+              {creationSchema.stats.map((stat) => {
                 const value = draft.stats[stat.key] ?? stat.defaultValue;
+                const mastery = getStatMasteryInfo(stat.name, value, creationSchema.statTiers);
                 return (
-                  <div key={stat.key} className="py-4 flex items-center justify-between gap-4">
-                    <div>
-                      <p className="text-sm font-medium text-primary">{stat.name}</p>
-                      <p className="text-xs text-secondary">{stat.description}</p>
+                  <div key={stat.key} className="py-4 space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-medium text-primary">{stat.name}</p>
+                          <span className="px-2 py-0.5 rounded bg-accent/15 text-accent text-[10px] font-medium">
+                            {mastery.tier.label}
+                          </span>
+                          <span className="text-[10px] text-muted font-mono-data">
+                            [{stat.min}..{stat.max}]
+                          </span>
+                        </div>
+                        <p className="text-xs text-secondary mt-0.5">{stat.description}</p>
+                        <p className="text-[11px] text-muted mt-0.5">{mastery.tier.description}</p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => adjustStat(stat.key, -1, stat.min, stat.max)}
+                          className="w-8 h-8 rounded-lg border border-hairline bg-elevated text-primary hover:bg-theme-hover"
+                          aria-label={`Уменьшить ${stat.name}`}
+                        >
+                          −
+                        </button>
+                        <input
+                          type="number"
+                          min={stat.min}
+                          max={stat.max}
+                          value={value}
+                          onChange={(e) =>
+                            setStatValue(stat.key, Number(e.target.value), stat.min, stat.max)
+                          }
+                          aria-label={`Значение ${stat.name}`}
+                          className="w-16 h-8 text-center rounded-lg border border-hairline bg-elevated font-mono-data text-sm font-semibold text-primary focus:outline-none focus:border-[var(--accent)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => adjustStat(stat.key, 1, stat.min, stat.max)}
+                          className="w-8 h-8 rounded-lg border border-hairline bg-elevated text-primary hover:bg-theme-hover"
+                          aria-label={`Увеличить ${stat.name}`}
+                        >
+                          +
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => adjustStat(stat.key, -1, stat.min, stat.max)}
-                        className="w-8 h-8 rounded-lg border border-hairline bg-elevated text-primary hover:bg-theme-hover"
-                      >
-                        −
-                      </button>
-                      <span className="w-8 text-center font-mono-data text-base font-semibold text-primary">
-                        {value}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => adjustStat(stat.key, 1, stat.min, stat.max)}
-                        className="w-8 h-8 rounded-lg border border-hairline bg-elevated text-primary hover:bg-theme-hover"
-                      >
-                        +
-                      </button>
-                    </div>
+                    {mastery.nextTier && (
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 h-1.5 rounded-full bg-elevated overflow-hidden">
+                          <div
+                            className="h-full bg-accent transition-all"
+                            style={{ width: `${mastery.progressPct}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] text-muted whitespace-nowrap">
+                          До «{mastery.nextTier.label}»: {mastery.pointsToNext}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1498,6 +1593,8 @@ export function CharacterBuilderView({
           </button>
         )}
       </div>
+      </>
+      )}
 
       {abilityModalOpen && (
         <NewAbilityModal
