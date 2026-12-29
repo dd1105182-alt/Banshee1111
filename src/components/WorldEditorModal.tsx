@@ -43,6 +43,7 @@ import {
   StyleJsonTab,
 } from './WorldEditorSections.tsx';
 import { WORLD_PRESETS } from '../services/worldPresets.ts';
+import { WorldNpcCodexTab } from './WorldNpcCodexTab.tsx';
 
 const WORLD_RULE_SHORT_DESC: Record<keyof CampaignModules['worldRuleToggles'], string> = {
   antiMetagame: 'Убирает всезнание NPC/фракций и не раскрывает имена незнакомцев раньше времени.',
@@ -63,7 +64,7 @@ interface WorldEditorModalProps {
   onNotice?: (msg: string) => void;
 }
 
-type EditorTab = 'base' | 'power' | 'factions' | 'economy' | 'canon' | 'locations' | 'style';
+type EditorTab = 'base' | 'power' | 'factions' | 'economy' | 'canon' | 'npcs' | 'locations' | 'style';
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -371,6 +372,7 @@ export function WorldEditorModal({
               { id: 'factions', label: `Фракции и законы (${factions.length})` },
               { id: 'economy', label: `Экономика и клятвы (${(world.vows ?? []).length})` },
               { id: 'canon', label: `Канон и события (${(world.worldExtensions ?? []).length})` },
+              { id: 'npcs', label: `NPC мира (${(world.codexCharacters ?? []).length})` },
               { id: 'locations', label: `Локации и связи (${locations.length})` },
               { id: 'style', label: 'Стиль и JSON' },
             ] as { id: EditorTab; label: string }[]
@@ -1531,6 +1533,15 @@ export function WorldEditorModal({
                 )}
               </div>
             </div>
+          )}
+
+          {tab === 'npcs' && (
+            <WorldNpcCodexTab
+              world={world}
+              apiSettings={apiSettings}
+              onChange={(next) => setWorld(next)}
+              onNotice={onNotice}
+            />
           )}
 
           {tab === 'style' && (

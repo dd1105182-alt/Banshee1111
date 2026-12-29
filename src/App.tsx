@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Compass,
@@ -14,6 +14,7 @@ import type {
   AppState,
   Campaign,
   CampaignSubTab,
+  CharacterProfile,
   ChronicleTab,
   WorldSchema,
 } from './types/index.ts';
@@ -53,13 +54,28 @@ export default function App() {
   const [focusFactionId, setFocusFactionId] = useState<string | null>(null);
   const [chronicleInitialSub, setChronicleInitialSub] = useState<ChronicleTab | null>(null);
 
-  // Persist state safely to localStorage with schemaVersion
+  const latestStateRef = useRef<AppState>(state);
+  latestStateRef.current = state;
+
+  // Debounce localStorage persistence so rapid typing never causes synchronous jank
   useEffect(() => {
-    const result = saveAppState(state);
-    if (!result.ok && result.error) {
-      setNotice(result.error);
-    }
+    const timer = window.setTimeout(() => {
+      const result = saveAppState(latestStateRef.current);
+      if (!result.ok && result.error) {
+        setNotice(result.error);
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [state]);
+
+  // Flush pending autosave on tab hide / reload
+  useEffect(() => {
+    const flush = () => {
+      saveAppState(latestStateRef.current);
+    };
+    window.addEventListener('beforeunload', flush);
+    return () => window.removeEventListener('beforeunload', flush);
+  }, []);
 
   // Apply reading theme attribute on root element
   useEffect(() => {
@@ -84,14 +100,36 @@ export default function App() {
     ? state.worlds.find((w) => w.id === activeCampaign.worldId)
     : state.worlds[0];
 
-  const updateCampaign = (next: Campaign) => {
+  const updateCampaign = useCallback((next: Campaign) => {
     setState((prev) => ({
       ...prev,
       campaigns: prev.campaigns.map((c) => (c.id === next.id ? next : c)),
     }));
-  };
+  }, []);
+
+  const updateCharacterById = useCallback(
+    (campaignId: string, charId: string, updater: (prev: CharacterProfile) => CharacterProfile) => {
+      setState((prev) => ({
+        ...prev,
+        campaigns: prev.campaigns.map((c) =>
+          c.id === campaignId
+            ? {
+                ...c,
+                characters: c.characters.map((ch) => (ch.id === charId ? updater(ch) : ch)),
+              }
+            : c,
+        ),
+      }));
+    },
+    [],
+  );
+
+  const consumeFocusChar = useCallback(() => {
+    setFocusCharId(null);
+  }, []);
 
   const handleOpenCampaign = (id: string) => {
+    setFocusCharId(null);
     setState((prev) => ({ ...prev, activeCampaignId: id }));
     setSubTab('play');
     setRoute('table');
@@ -105,6 +143,7 @@ export default function App() {
   const handleCompleteBuilder = (draft: BuilderDraft) => {
     if (!builderWorld) return;
     const created = createCampaignFromBuilder(builderWorld, draft);
+    setFocusCharId(null);
     setState((prev) => ({
       ...prev,
       campaigns: [created, ...prev.campaigns],
@@ -117,6 +156,7 @@ export default function App() {
   };
 
   const handleDeleteCampaign = (id: string) => {
+    setFocusCharId(null);
     setState((prev) => {
       const remaining = prev.campaigns.filter((c) => c.id !== id);
       return {
@@ -398,9 +438,16 @@ export default function App() {
                   world={activeWorld}
                   apiSettings={state.apiSettings}
                   onUpdateCampaign={updateCampaign}
+                  onUpdateCharacterById={(charId, updater) =>
+                    updateCharacterById(activeCampaign.id, charId, updater)
+                  }
                   onSaveWorld={handleSaveWorld}
                   onNotice={setNotice}
                   initialCharacterId={focusCharId}
+                  onConsumeInitialCharacter={consumeFocusChar}
+                  romanceMode={
+                    state.readingSettings.romanceScenesMode ?? state.readingSettings.romanceLevel
+                  }
                 />
               )}
               {subTab === 'chronicle' && (
@@ -419,6 +466,7 @@ export default function App() {
                   world={activeWorld}
                   apiSettings={state.apiSettings}
                   onUpdateCampaign={updateCampaign}
+                  onSaveWorld={handleSaveWorld}
                   onNotice={setNotice}
                 />
               )}

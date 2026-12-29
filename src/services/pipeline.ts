@@ -16,6 +16,7 @@ import type {
   PipelineStepTrace,
   ReadingSettings,
   ResourceState,
+  RomanceUpdate,
   SmartDiceRoll,
   TurnEntry,
   TurnSnapshot,
@@ -42,8 +43,22 @@ import {
 } from './combat.ts';
 import { performSkillCheck } from './dice.ts';
 import {
+  applyRomanceUpdatesToCharacters,
+  buildRomancePromptContext,
+  evaluateAutonomousCrushChance,
+  getEffectiveRomanceMode,
+} from './romance.ts';
+import {
+  buildTimelinePromptContext,
+  findCodexCharacterMatch,
+  getWorldCodexCharacters,
+  instantiateCharacterFromCodex,
+  syncCanonNpcOnEncounter,
+} from './canonTimeline.ts';
+import {
   DEFAULT_STAT_TIERS,
   applyActionProgression,
+  buildFullNpcFromSchema,
 } from './creationSchema.ts';
 import {
   applyDailyLifestyleDeduction,
@@ -177,13 +192,6 @@ function buildSystemPrompt(
     .map((e) => `${e.name} (${e.duration})`)
     .join(', ');
   const loc = campaign.locations.find((l) => l.id === campaign.currentLocationId);
-  const romanceNote =
-    reading.romanceLevel === 'off'
-      ? 'Романтические сцены: выключено.'
-      : reading.romanceLevel === 'medium'
-        ? 'Романтические сцены: средне — допустимы сдержанные романтические акценты без откровенных описаний.'
-        : 'Романтические сцены: включено — допустимы в литературном ключе.';
-
   const effectiveMercy = getEffectiveMercyChance(campaign.modules);
   const gameRulesPrompt = buildGameRulesPrompt(campaign);
   const safetyModules = [
@@ -196,6 +204,14 @@ function buildSystemPrompt(
   const adultEval = evaluateAdultContentPrompt(campaign.modules);
   const focusEval = buildWorldFocusPrompt(campaign, hero);
   const sceneNpcsForPrompt = campaign.characters.filter((c) => c.alive && c.inScene && !c.isPlayer);
+  const romanceCtx = buildRomancePromptContext(
+    campaign,
+    reading,
+    sceneNpcsForPrompt,
+    hero,
+    { hideSecret: options?.hideSecret ?? true },
+  );
+  const romanceNote = romanceCtx.promptBlock;
   const realismEval = buildWorldRealismPrompt(
     campaign,
     hero,
@@ -225,6 +241,7 @@ function buildSystemPrompt(
     activeQuests ? `Активные задания:\n${activeQuests}` : '',
     pinnedMemories ? `Важная память:\n${pinnedMemories}` : '',
     smartWorld.promptBlock ? `УМНЫЙ КОНТЕКСТ МИРА:\n${smartWorld.promptBlock}` : '',
+    buildTimelinePromptContext(campaign, world, { hideSecret: options?.hideSecret ?? true }).promptBlock,
     gameRulesPrompt,
     romanceNote,
     adultEval.promptInstruction,
@@ -248,12 +265,23 @@ function buildSystemPrompt(
     campaign.modules.customPromptNote ? `Пожелания игрока: ${campaign.modules.customPromptNote}` : '',
     'ПРАВИЛА ИГРОВОГО ПРОЦЕССА:',
     '- УМНЫЙ КУБИК 1d100: НЕ бросай кубик на каждый ход! Возвращай diceRoll только при реальном риске, конфликте, проверке или неопределённом исходе. В спокойном диалоге/рутине возвращай "diceRoll": null.',
-    '- АВТОЗАПОЛНЕНИЕ НОВЫХ NPC: при появлении нового NPC обязательно создавай его через gmOperations (character.upsert) со всеми заполненными полями по схеме мира: appearance, personality, bio, stats, skills, notes, bodySensitivity, bodyMeasurements (при isSecret для закрытых деталей).',
+    '- АВТОЗАПОЛНЕНИЕ НОВЫХ NPC: сначала сверяй имя/прозвище по кодексу мира (codexCharacters по id, имени и псевдонимам aliases) — НЕ дублируй каноничных NPC и не переписывай их биографию, семью или связи с флагом lockRelations. При повторной встрече обновляй только статус/сцену/эффекты. Для совершенно новых безымянных NPC создавай карточку через gmOperations (character.upsert) по схеме мира: appearance, personality, bio, stats, skills, notes, bodySensitivity, bodyMeasurements (при isSecret для закрытых деталей).',
+    (() => {
+      const codexList = getWorldCodexCharacters(world).filter(
+        (c) => !c.isSecret && (c.discovered || c.stage === 'early' || c.stage === 'mid'),
+      );
+      if (codexList.length === 0) return '';
+      return `КАНОНИЧНЫЕ NPC МИРА (используй точный id/имя, не создавай дубликаты): ${codexList
+        .slice(0, 12)
+        .map((c) => `${c.name}${c.aliases?.length ? ` (${c.aliases.join('/')})` : ''} [id:${c.id}]`)
+        .join('; ')}.`;
+    })(),
     '- АСИММЕТРИЧНЫЕ ОТНОШЕНИЯ: при знакомстве задавай начальное отношение (facets + trust от -100 до +100). Меняй доверие через trustDelta: потерять репутацию легко (обман, грубость, урон дают сильный минус), а заслужить — медленно и накопительно. Никогда не меняй связи с флагом [ЗАБЛОКИРОВАНО ИГРОКОМ].',
     '- ВИДИМЫЕ СТАТУСЫ И ВНЕШНОСТЬ: в сценах встречи и диалогах естественно учитывай видимые (не isSecret) детали: привлекательную/открытую внешность, одежду, беременность и заметные приметы.',
     '- ПРОГРЕСС ОТ ДЕЙСТВИЙ: за заметные, осмысленные действия герой со временем растёт в характеристиках и навыках (вплоть до следующего ранга мастерства).',
     'Отвечай на русском языке. По возможности верни JSON-объект вида:',
-    '{"narrative": "2–3 абзаца сцены", "diceRoll": null, "suggestions": ["вариант 1", "вариант 2", "вариант 3"], "wound": "healthy|scratch|wound|severe", "damageType": "режущий|огонь|молния|...", "fatal": false, "resourceDelta": {}, "aoeAttack": {"targetNames": [], "baseStage": "scratch", "damageType": ""}, "pendingCounterActions": [], "combatEnded": false, "offscreenNote": "необязательная заметка о жизни за кадром", "gmOperations": []}',
+    '{"narrative": "2–3 абзаца сцены", "diceRoll": null, "suggestions": ["вариант 1", "вариант 2", "вариант 3"], "wound": "healthy|scratch|wound|severe", "damageType": "режущий|огонь|молния|...", "fatal": false, "resourceDelta": {}, "aoeAttack": {"targetNames": [], "baseStage": "scratch", "damageType": ""}, "pendingCounterActions": [], "combatEnded": false, "offscreenNote": "необязательная заметка о жизни за кадром", "romanceUpdates": [], "gmOperations": []}',
+    'Поле "romanceUpdates" опционально: [{"npcId": "id_npc", "attractionDelta": 5, "newStage": "none|curious|flirting|affectionate|intimate_ready", "initiativeAction": "действие NPC", "reason": "причина"}].',
     'Если бросок нужен, передай: "diceRoll": {"formula": "1d100", "value": 42, "target": 60, "success": true, "reason": "кратко зачем проверка"}.',
   ]
     .filter(Boolean)
@@ -662,6 +690,7 @@ export async function runGameTurnPipeline(
   let newMemoryInput: { title: string; content: string } | undefined;
   let gmOperationsRaw: unknown;
   let parsedSmartDiceRoll: SmartDiceRoll | null | undefined;
+  let parsedRomanceUpdates: RomanceUpdate[] | undefined;
 
   const canCallLive = hasUsableApiKey(apiSettings, 'game');
   let usedProfileDetail = 'Ответ получен от выбранной модели';
@@ -685,6 +714,7 @@ export async function runGameTurnPipeline(
           pregIntimacyEval.promptInstruction,
           world,
           inputText,
+          { hideSecret: mode !== 'private' },
         ),
       },
       ...campaign.turns.slice(-6).map((t) => ({
@@ -736,6 +766,7 @@ export async function runGameTurnPipeline(
       newMemoryInput = parsed.newMemory;
       gmOperationsRaw = parsed.gmOperations;
       parsedSmartDiceRoll = parsed.diceRoll;
+      parsedRomanceUpdates = parsed.romanceUpdates;
       const fallbackNote = res.usedFallback
         ? `Резервный ключ: переключение с «${res.fallbackFrom ?? 'основного'}» (${res.fallbackReason ?? 'ошибка'}) на «${res.usedProfileName ?? 'резервный'}».`
         : '';
@@ -1217,6 +1248,39 @@ export async function runGameTurnPipeline(
         }
       : undefined;
 
+  const activeRomanceMode = getEffectiveRomanceMode(readingSettings);
+  let appliedRomanceUpdates: RomanceUpdate[] | undefined;
+  if (mode !== 'ooc') {
+    const incomingUpdates: RomanceUpdate[] = [...(parsedRomanceUpdates ?? [])];
+    if (activeRomanceMode !== 'off') {
+      for (const npc of workingCharacters) {
+        if (npc.isPlayer || !npc.alive || !npc.inScene) continue;
+        if (incomingUpdates.some((u) => u.npcId === npc.id || u.npcId === npc.name)) continue;
+        const crush = evaluateAutonomousCrushChance(npc, hero, activeRomanceMode, nextNarratorTurnNumber);
+        if (crush.triggered) {
+          incomingUpdates.push({
+            npcId: npc.id,
+            attractionDelta: crush.delta,
+            newStage: 'curious',
+            reason: crush.reason,
+          });
+        }
+      }
+    }
+    if (incomingUpdates.length > 0) {
+      const romRes = applyRomanceUpdatesToCharacters(workingCharacters, incomingUpdates, {
+        heroId: hero?.id,
+        mode: activeRomanceMode,
+        turnNumber: nextNarratorTurnNumber,
+      });
+      workingCharacters = romRes.nextCharacters;
+      if (romRes.appliedDeltas.length > 0) {
+        appliedDeltas.push(...romRes.appliedDeltas);
+        appliedRomanceUpdates = romRes.appliedUpdates;
+      }
+    }
+  }
+
   const narratorTurn: TurnEntry = {
     id: makeId('turn'),
     turnNumber: nextNarratorTurnNumber,
@@ -1238,6 +1302,7 @@ export async function runGameTurnPipeline(
     inventoryChanges: inventoryChanges.length > 0 ? inventoryChanges : undefined,
     aoeResults,
     abortedActions: abortedActions.length > 0 ? abortedActions : undefined,
+    romanceUpdates: appliedRomanceUpdates,
   };
 
   let updatedCampaign: Campaign = {
@@ -1270,7 +1335,7 @@ export async function runGameTurnPipeline(
   }
 
   if (gmOperationsRaw !== undefined) {
-    const gmResult = processGmOperationsPacket(updatedCampaign, gmOperationsRaw, 'turn');
+    const gmResult = processGmOperationsPacket(updatedCampaign, gmOperationsRaw, 'turn', world);
     updatedCampaign = stage6Snapshot
       ? { ...gmResult.updated, gmLastSnapshot: stage6Snapshot }
       : gmResult.updated;
@@ -2061,8 +2126,30 @@ export async function generateNpcFromDescription(
   apiSettings: ApiSettings,
   description: string,
   targetLocationId: string,
+  world?: WorldSchema,
 ): Promise<{ npc: CharacterProfile; usedMock: boolean }> {
   const trimmed = description.trim();
+  if (trimmed && world) {
+    const codexMatch = findCodexCharacterMatch(world, trimmed);
+    if (codexMatch) {
+      const existing = campaign.characters.find(
+        (c) =>
+          c.codexId === codexMatch.id ||
+          c.name.toLowerCase() === codexMatch.name.toLowerCase(),
+      );
+      if (existing) {
+        return {
+          npc: syncCanonNpcOnEncounter(existing, codexMatch),
+          usedMock: false,
+        };
+      }
+      const created = instantiateCharacterFromCodex(codexMatch, campaign, world);
+      return {
+        npc: { ...created, locationId: targetLocationId || created.locationId },
+        usedMock: false,
+      };
+    }
+  }
   const canCall = hasUsableApiKey(apiSettings, 'game');
 
   if (canCall && trimmed) {
@@ -2090,40 +2177,44 @@ export async function generateNpcFromDescription(
           const fallback = buildFallbackNpcFromDescription(trimmed, targetLocationId);
           return {
             usedMock: false,
-            npc: {
-              ...fallback,
-              name: typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : fallback.name,
-              title: typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : fallback.title,
-              bio: typeof rec.bio === 'string' && rec.bio.trim() ? rec.bio.trim() : fallback.bio,
-              personality:
-                typeof rec.personality === 'string' && rec.personality.trim()
-                  ? rec.personality.trim()
-                  : fallback.personality,
-              appearance:
-                typeof rec.appearance === 'string' && rec.appearance.trim()
-                  ? rec.appearance.trim()
-                  : fallback.appearance,
-              attractiveness:
-                typeof rec.attractiveness === 'number' && Number.isFinite(rec.attractiveness)
-                  ? Math.min(100, Math.max(0, Math.round(rec.attractiveness)))
-                  : undefined,
-              opennessStyle:
-                typeof rec.opennessStyle === 'number' && Number.isFinite(rec.opennessStyle)
-                  ? Math.min(100, Math.max(0, Math.round(rec.opennessStyle)))
-                  : undefined,
-              physique:
-                typeof rec.physique === 'string' && rec.physique.trim()
-                  ? rec.physique.trim()
-                  : undefined,
-              relationship:
-                typeof rec.relationship === 'string' && rec.relationship.trim()
-                  ? rec.relationship.trim()
-                  : fallback.relationship,
-              notes:
-                typeof rec.notes === 'string' && rec.notes.trim()
-                  ? rec.notes.trim()
-                  : 'Сгенерирован моделью из текстового описания.',
-            },
+            npc: buildFullNpcFromSchema(
+              world,
+              {
+                ...fallback,
+                name: typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : fallback.name,
+                title: typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : fallback.title,
+                bio: typeof rec.bio === 'string' && rec.bio.trim() ? rec.bio.trim() : fallback.bio,
+                personality:
+                  typeof rec.personality === 'string' && rec.personality.trim()
+                    ? rec.personality.trim()
+                    : fallback.personality,
+                appearance:
+                  typeof rec.appearance === 'string' && rec.appearance.trim()
+                    ? rec.appearance.trim()
+                    : fallback.appearance,
+                attractiveness:
+                  typeof rec.attractiveness === 'number' && Number.isFinite(rec.attractiveness)
+                    ? Math.min(100, Math.max(0, Math.round(rec.attractiveness)))
+                    : undefined,
+                opennessStyle:
+                  typeof rec.opennessStyle === 'number' && Number.isFinite(rec.opennessStyle)
+                    ? Math.min(100, Math.max(0, Math.round(rec.opennessStyle)))
+                    : undefined,
+                physique:
+                  typeof rec.physique === 'string' && rec.physique.trim()
+                    ? rec.physique.trim()
+                    : undefined,
+                relationship:
+                  typeof rec.relationship === 'string' && rec.relationship.trim()
+                    ? rec.relationship.trim()
+                    : fallback.relationship,
+                notes:
+                  typeof rec.notes === 'string' && rec.notes.trim()
+                    ? rec.notes.trim()
+                    : 'Сгенерирован моделью из текстового описания.',
+              },
+              { locationId: targetLocationId },
+            ),
           };
         }
       } catch {
@@ -2134,7 +2225,11 @@ export async function generateNpcFromDescription(
 
   await sleep(750);
   return {
-    npc: buildFallbackNpcFromDescription(trimmed, targetLocationId),
+    npc: buildFullNpcFromSchema(
+      world,
+      buildFallbackNpcFromDescription(trimmed, targetLocationId),
+      { locationId: targetLocationId },
+    ),
     usedMock: true,
   };
 }

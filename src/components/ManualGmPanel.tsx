@@ -390,6 +390,7 @@ export function ManualGmPanel({ campaign, onUpdateCampaign, onNotice }: ManualGm
               </div>
 
               {/* Libido (NPC-only) */}
+              <div key={selectedNpc.id} className="space-y-4">
               {!selectedNpc.isPlayer && (() => {
                 const val = Math.min(100, Math.max(0, Math.round(selectedNpc.libidoLevel ?? 30)));
                 const info = describeLibidoLevel(val);
@@ -814,6 +815,7 @@ export function ManualGmPanel({ campaign, onUpdateCampaign, onNotice }: ManualGm
                   });
                 }}
               />
+              </div>
             </>
           )}
         </div>

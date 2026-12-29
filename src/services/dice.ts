@@ -1,5 +1,6 @@
 import type { CharacterProfile, DiceRollRecord } from '../types/index.ts';
 import { getWoundPenaltyMitigation } from './combat.ts';
+import { computeTotalWoundPenalty, getEffectiveWoundSlots } from './wounds.ts';
 
 const STAT_LABELS: Record<string, string> = {
   strength: 'Сила',
@@ -114,12 +115,9 @@ export function performSkillCheck(
   },
 ): DiceRollRecord {
   const { statName, statValue, skillName, skillValue } = pickStatAndSkill(hero, actionText);
-  const rawWoundPenalty =
-    hero?.wound === 'severe'
-      ? options?.hardcoreWounds ? -15 : -10
-      : hero?.wound === 'wound'
-        ? options?.hardcoreWounds ? -10 : -5
-        : 0;
+  const rawWoundPenalty = hero
+    ? computeTotalWoundPenalty(getEffectiveWoundSlots(hero))
+    : 0;
   const mitigation = getWoundPenaltyMitigation(hero, 'roll');
   const woundPenalty =
     rawWoundPenalty === 0

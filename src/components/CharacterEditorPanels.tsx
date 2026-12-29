@@ -13,14 +13,13 @@ import type {
   NpcGoal,
   NpcGoalStatus,
   PregnancyStatus,
+  RomanceLevel,
   ScheduleSlot,
   StatusEffect,
   WorldRealismSettings,
   WorldSchema,
-  WoundEntry,
   WoundIgnoreLevel,
   WoundIgnoreScope,
-  WoundStage,
 } from '../types/index.ts';
 import { EQUIPMENT_SLOTS } from '../types/index.ts';
 import { getCharacterAvatar } from '../services/avatar.ts';
@@ -30,13 +29,14 @@ import { AvatarUploader } from './shared/AvatarUploader.tsx';
 import { RaceSelector } from './shared/RaceSelector.tsx';
 import { CustomResourceEditor } from './CustomResourceEditor.tsx';
 import { IntimateBodyBlock } from './IntimateBodyBlock.tsx';
+import { NpcRomancePanel } from './NpcRomancePanel.tsx';
+import { WoundSlotsPanel } from './WoundSlotsPanel.tsx';
 import {
   DAMAGE_TYPE_PRESETS,
   INSTRUCTION_AGENT_LABELS,
   INSTRUCTION_LIFECYCLE_LABELS,
   stripEquippedInstructions,
 } from '../services/combat.ts';
-import { WOUND_LABELS } from './shared/NarrativeText.tsx';
 import { RELATION_TAGS, getRelationTagDescription } from '../data/relationTags.ts';
 import {
   DEFAULT_FETISH_LABELS,
@@ -74,26 +74,6 @@ const GOAL_STATUS_LABELS: Record<NpcGoalStatus, string> = {
   quiet: 'Затихла',
 };
 
-const WOUND_ORDER: WoundStage[] = ['healthy', 'scratch', 'wound', 'severe'];
-
-function computeEscalatedWound(wounds: WoundEntry[], fallback: WoundStage): WoundStage {
-  if (wounds.length === 0) return 'healthy';
-  let scratches = 0;
-  let normalWounds = 0;
-  let severe = 0;
-  for (const w of wounds) {
-    if (w.severity === 'scratch') scratches += 1;
-    else if (w.severity === 'wound') normalWounds += 1;
-    else severe += 1;
-  }
-  // Auto-escalation: 2 scratches -> wound, 2 wounds -> severe
-  const effectiveWounds = normalWounds + Math.floor(scratches / 2);
-  if (severe > 0 || effectiveWounds >= 2) return 'severe';
-  if (effectiveWounds >= 1) return 'wound';
-  if (scratches > 0) return 'scratch';
-  return fallback;
-}
-
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -109,6 +89,8 @@ interface CharacterFullEditorProps {
   allowPhysiqueStatBonus?: boolean;
   realismSettings?: WorldRealismSettings;
   antiMetagame?: boolean;
+  romanceMode?: RomanceLevel;
+  section?: 'all' | 'who' | 'family' | 'life' | 'abilities';
 }
 
 export function CharacterFullEditor({
@@ -120,7 +102,13 @@ export function CharacterFullEditor({
   allowPhysiqueStatBonus = false,
   realismSettings,
   antiMetagame = true,
+  romanceMode = 'off',
+  section = 'all',
 }: CharacterFullEditorProps) {
+  const showWho = section === 'all' || section === 'who';
+  const showFamily = section === 'all' || section === 'family';
+  const showLife = section === 'all' || section === 'life';
+  const showAbilities = section === 'all' || section === 'abilities';
   const [newTag, setNewTag] = useState('');
   const [newZoneLabel, setNewZoneLabel] = useState('');
   const [relTargetId, setRelTargetId] = useState('');
@@ -226,6 +214,8 @@ export function CharacterFullEditor({
 
   return (
     <div className="space-y-6">
+      {showWho && (
+      <>
       {/* Avatar Upload */}
       <div className="p-3.5 rounded-xl bg-elevated border border-hairline">
         <AvatarUploader
@@ -788,19 +778,21 @@ export function CharacterFullEditor({
             })()}
 
             {/* Sexual Life & Body Measurements (Hero & NPC) */}
-            <IntimateBodyBlock
-              value={character}
-              gender={character.gender}
-              locks={character.manualOverrides}
-              onToggleLock={(key) => {
-                const nextLocks = {
-                  ...(character.manualOverrides ?? {}),
-                  [key]: !character.manualOverrides?.[key],
-                };
-                update({ manualOverrides: nextLocks });
-              }}
-              onChange={(patch) => update(patch)}
-            />
+            <div data-body-section="true" className="scroll-mt-6">
+              <IntimateBodyBlock
+                value={character}
+                gender={character.gender}
+                locks={character.manualOverrides}
+                onToggleLock={(key) => {
+                  const nextLocks = {
+                    ...(character.manualOverrides ?? {}),
+                    [key]: !character.manualOverrides?.[key],
+                  };
+                  update({ manualOverrides: nextLocks });
+                }}
+                onChange={(patch) => update(patch)}
+              />
+            </div>
 
             {/* Body Sensitivity Zones */}
             {(() => {
@@ -916,6 +908,21 @@ export function CharacterFullEditor({
           </div>
         );
       })()}
+
+      </>
+      )}
+
+      {showFamily && (
+      <>
+      {/* Autonomous Romance & Initiative (NPC only) */}
+      {!character.isPlayer && (
+        <NpcRomancePanel
+          character={character}
+          heroId={allCharacters.find((c) => c.isPlayer)?.id}
+          romanceMode={romanceMode}
+          onChange={onChange}
+        />
+      )}
 
       {/* Relations */}
       <div className="space-y-3 pt-3 border-t border-hairline">
@@ -1156,6 +1163,11 @@ export function CharacterFullEditor({
         )}
       </div>
 
+      </>
+      )}
+
+      {showLife && (
+      <>
       {/* Daily Schedule */}
       <div className="space-y-3 pt-3 border-t border-hairline">
         <p className="text-xs font-semibold text-primary">Распорядок дня</p>
@@ -1340,6 +1352,11 @@ export function CharacterFullEditor({
         </div>
       </div>
 
+      </>
+      )}
+
+      {showAbilities && (
+      <>
       {/* Stats with mastery tiers & progress bars */}
       {Object.keys(character.stats).length > 0 && (
         <div className="space-y-2.5 pt-3 border-t border-hairline">
@@ -1401,6 +1418,8 @@ export function CharacterFullEditor({
           </div>
         </div>
       )}
+      </>
+      )}
     </div>
   );
 }
@@ -1412,7 +1431,18 @@ interface CharacterFormTabProps {
   world?: WorldSchema;
   apiSettings?: ApiSettings;
   reviewContext?: CustomParamContext;
+  currentTurn?: number;
+  currentDateLabel?: string;
+  onOpenBody?: () => void;
   onChange: (next: CharacterProfile) => void;
+}
+
+function formatActiveEffectsLabel(count: number): string {
+  if (count === 0) return '0 активных';
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${count} активный`;
+  return `${count} активных`;
 }
 
 export function CharacterFormTab({
@@ -1420,12 +1450,14 @@ export function CharacterFormTab({
   world,
   apiSettings,
   reviewContext,
+  currentTurn,
+  currentDateLabel,
+  onOpenBody,
   onChange,
 }: CharacterFormTabProps) {
-  const [woundLabel, setWoundLabel] = useState('');
-  const [woundSeverity, setWoundSeverity] = useState<Exclude<WoundStage, 'healthy'>>('scratch');
-
+  const [effFormOpen, setEffFormOpen] = useState(false);
   const [effName, setEffName] = useState('');
+  const [effDescription, setEffDescription] = useState('');
   const [effKind, setEffKind] = useState<'buff' | 'debuff'>('debuff');
   const [effSkillMod, setEffSkillMod] = useState('');
   const [effDuration, setEffDuration] = useState('1 сцена');
@@ -1435,25 +1467,6 @@ export function CharacterFormTab({
   const [effInstLifecycle, setEffInstLifecycle] = useState<InstructionLifecycle>('effect');
   const [effInstText, setEffInstText] = useState('');
   const [effInstUses, setEffInstUses] = useState('');
-
-  const wounds = character.wounds ?? [];
-
-  const handleAddWound = () => {
-    const label = woundLabel.trim() || WOUND_LABELS[woundSeverity];
-    const nextWounds: WoundEntry[] = [
-      ...wounds,
-      { id: makeId('wnd'), label, severity: woundSeverity },
-    ];
-    const escalated = computeEscalatedWound(nextWounds, character.wound);
-    onChange({ ...character, wounds: nextWounds, wound: escalated });
-    setWoundLabel('');
-  };
-
-  const handleRemoveWound = (id: string) => {
-    const nextWounds = wounds.filter((w) => w.id !== id);
-    const escalated = computeEscalatedWound(nextWounds, 'healthy');
-    onChange({ ...character, wounds: nextWounds, wound: escalated });
-  };
 
   const handleAddEffect = () => {
     if (!effName.trim()) return;
@@ -1473,264 +1486,247 @@ export function CharacterFormTab({
           },
         ]
       : undefined;
+    const cleanSkillMod = effSkillMod.trim();
+    const cleanDesc = effDescription.trim();
     const nextEff: StatusEffect = {
       id: makeId('eff'),
       name: effName.trim(),
       kind: effKind,
       duration: effDuration.trim() || '1 сцена',
-      description: effSkillMod.trim() ? `Модификатор: ${effSkillMod.trim()}` : '',
-      skillMod: effSkillMod.trim() || undefined,
+      description: cleanDesc || (cleanSkillMod ? `Влияние на проверку D100: ${cleanSkillMod}` : ''),
+      skillMod: cleanSkillMod || undefined,
       ignoreWoundPenalty: effIgnoreLevel !== 'none' ? effIgnoreLevel : undefined,
       ignoreWoundScope: effIgnoreLevel !== 'none' ? effIgnoreScope : undefined,
       instructions,
     };
     onChange({ ...character, effects: [...character.effects, nextEff] });
     setEffName('');
+    setEffDescription('');
     setEffSkillMod('');
     setEffIgnoreLevel('none');
     setEffInstText('');
     setEffInstUses('');
+    setEffFormOpen(false);
   };
 
   return (
     <div className="space-y-6 text-xs">
-      {/* Wounds with Auto-Escalation */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-primary">Ранения</h3>
-            <p className="text-[11px] text-muted">
-              Автоэскалация: 2 царапины → ранение, 2 ранения → тяжёлое. Итоговое состояние:{' '}
-              <span className="text-accent font-medium">{WOUND_LABELS[character.wound]}</span>
-            </p>
-          </div>
-          <select
-            value={character.wound}
-            onChange={(e) => onChange({ ...character, wound: e.target.value as WoundStage })}
-            className="px-2.5 py-1 rounded-md bg-elevated border border-hairline text-primary"
-          >
-            {WOUND_ORDER.map((w) => (
-              <option key={w} value={w}>
-                {WOUND_LABELS[w]}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="space-y-1.5">
-          {wounds.length === 0 ? (
-            <p className="text-muted">Зафиксированных ранений нет.</p>
-          ) : (
-            wounds.map((w) => (
-              <div
-                key={w.id}
-                className="p-2.5 rounded-lg bg-elevated border border-hairline flex items-center justify-between gap-2"
-              >
-                <span>
-                  <strong className="text-primary">{w.label}</strong>{' '}
-                  <span className="text-muted">· {WOUND_LABELS[w.severity]}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveWound(w.id)}
-                  className="text-muted hover:text-danger"
-                  aria-label="Удалить ранение"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <input
-            type="text"
-            value={woundLabel}
-            onChange={(e) => setWoundLabel(e.target.value)}
-            placeholder="Порез предплечья, ушиб…"
-            className="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
-          />
-          <select
-            value={woundSeverity}
-            onChange={(e) => setWoundSeverity(e.target.value as Exclude<WoundStage, 'healthy'>)}
-            className="px-2.5 py-1.5 rounded-lg bg-elevated border border-hairline text-primary"
-          >
-            <option value="scratch">Царапина</option>
-            <option value="wound">Ранение</option>
-            <option value="severe">Тяжёлое</option>
-          </select>
-          <button
-            type="button"
-            onClick={handleAddWound}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent font-medium shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Добавить
-          </button>
-        </div>
-      </div>
+      {/* Slot-based Wounds System */}
+      <WoundSlotsPanel
+        character={character}
+        currentTurn={currentTurn}
+        currentDateLabel={currentDateLabel}
+        onChange={onChange}
+        onOpenBody={onOpenBody}
+      />
 
       {/* Effects */}
-      <div className="space-y-3 pt-3 border-t border-hairline">
-        <h3 className="text-sm font-semibold text-primary">Эффекты</h3>
-        <div className="space-y-1.5">
+      <div className="space-y-3 pt-4 border-t border-hairline">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-primary">Эффекты</h3>
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-elevated border border-hairline text-secondary">
+              {formatActiveEffectsLabel(character.effects.length)}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEffFormOpen((open) => !open)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-elevated hover:bg-theme-hover border border-hairline text-primary font-medium"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {effFormOpen ? 'Скрыть форму' : '+ эффект'}
+          </button>
+        </div>
+
+        <div className="space-y-2">
           {character.effects.length === 0 ? (
             <p className="text-muted">Активных эффектов нет.</p>
           ) : (
-            character.effects.map((eff) => (
-              <div
-                key={eff.id}
-                className="p-2.5 rounded-lg bg-elevated border border-hairline space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className={eff.kind === 'buff' ? 'text-ok font-medium' : 'text-danger font-medium'}>
-                      {eff.name}
-                    </span>
-                    {eff.skillMod && <span className="font-mono-data text-accent">{eff.skillMod}</span>}
-                    {eff.ignoreWoundPenalty && eff.ignoreWoundPenalty !== 'none' && (
-                      <span className="text-[11px] text-ok">
-                        игнор ран: {eff.ignoreWoundPenalty === 'full' ? 'полный' : 'частичный'} (
-                        {eff.ignoreWoundScope === 'scene' ? 'на сцену' : 'на бросок'})
-                      </span>
-                    )}
-                    <span className="text-muted">· {eff.duration}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChange({
-                        ...character,
-                        effects: character.effects.filter((e) => e.id !== eff.id),
-                      })
-                    }
-                    className="text-muted hover:text-danger shrink-0"
-                    aria-label="Удалить эффект"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                {eff.instructions && eff.instructions.length > 0 && (
-                  <div className="space-y-1 pl-2 border-l border-hairline text-[11px] text-secondary">
-                    {eff.instructions.map((inst) => (
-                      <p key={inst.id}>
-                        <span className="text-accent font-medium">
-                          [{INSTRUCTION_AGENT_LABELS[inst.targetAgent]}]
-                        </span>{' '}
-                        {inst.instruction}{' '}
-                        <span className="text-muted">
-                          ({INSTRUCTION_LIFECYCLE_LABELS[inst.lifecycle]}
-                          {inst.remainingUses !== undefined ? `, осталось: ${inst.remainingUses}` : ''})
+            character.effects.map((eff) => {
+              const hasD100Mod = Boolean(eff.skillMod?.trim());
+              const hasWoundIgnore = Boolean(eff.ignoreWoundPenalty && eff.ignoreWoundPenalty !== 'none');
+              return (
+                <div
+                  key={eff.id}
+                  className="p-3 rounded-lg bg-elevated border border-hairline space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span
+                          className={
+                            eff.kind === 'buff' ? 'text-ok font-semibold' : 'text-danger font-semibold'
+                          }
+                        >
+                          {eff.name}
                         </span>
-                      </p>
-                    ))}
+                        <span className="text-[11px] text-muted">· {eff.duration}</span>
+                      </div>
+                      {eff.description && (
+                        <p className="text-[11px] text-secondary leading-relaxed">{eff.description}</p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        {hasD100Mod ? (
+                          <span className="font-mono-data px-1.5 py-0.5 rounded bg-surface border border-hairline text-accent">
+                            D100: {eff.skillMod}
+                          </span>
+                        ) : (
+                          <span className="text-muted">D100: без числового модификатора</span>
+                        )}
+                        {hasWoundIgnore && (
+                          <span className="px-1.5 py-0.5 rounded bg-surface border border-hairline text-ok">
+                            игнор ран: {eff.ignoreWoundPenalty === 'full' ? 'полный' : 'частичный'} (
+                            {eff.ignoreWoundScope === 'scene' ? 'на сцену' : 'на бросок'})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChange({
+                          ...character,
+                          effects: character.effects.filter((e) => e.id !== eff.id),
+                        })
+                      }
+                      className="text-muted hover:text-danger shrink-0 p-1"
+                      aria-label="Удалить эффект"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                )}
-              </div>
-            ))
+                  {eff.instructions && eff.instructions.length > 0 && (
+                    <div className="space-y-1 pl-2 border-l border-hairline text-[11px] text-secondary">
+                      {eff.instructions.map((inst) => (
+                        <p key={inst.id}>
+                          <span className="text-accent font-medium">
+                            [{INSTRUCTION_AGENT_LABELS[inst.targetAgent]}]
+                          </span>{' '}
+                          {inst.instruction}{' '}
+                          <span className="text-muted">
+                            ({INSTRUCTION_LIFECYCLE_LABELS[inst.lifecycle]}
+                            {inst.remainingUses !== undefined ? `, осталось: ${inst.remainingUses}` : ''})
+                          </span>
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
-        <div className="space-y-2 p-3 rounded-lg bg-elevated border border-hairline">
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+
+        {effFormOpen && (
+          <div className="space-y-2 p-3 rounded-lg bg-elevated border border-hairline">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <input
+                type="text"
+                value={effName}
+                onChange={(e) => setEffName(e.target.value)}
+                placeholder="Название эффекта…"
+                className="sm:col-span-4 px-3 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+              />
+              <select
+                value={effKind}
+                onChange={(e) => setEffKind(e.target.value as 'buff' | 'debuff')}
+                className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+              >
+                <option value="buff">Бонус</option>
+                <option value="debuff">Штраф</option>
+              </select>
+              <input
+                type="text"
+                value={effSkillMod}
+                onChange={(e) => setEffSkillMod(e.target.value)}
+                placeholder="D100 ±%"
+                className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary font-mono-data"
+              />
+              <input
+                type="text"
+                value={effDuration}
+                onChange={(e) => setEffDuration(e.target.value)}
+                placeholder="Длительность"
+                className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+              />
+              <button
+                type="button"
+                onClick={handleAddEffect}
+                disabled={!effName.trim()}
+                className="sm:col-span-2 px-3 py-1.5 rounded-lg bg-accent font-medium disabled:opacity-45"
+              >
+                Добавить
+              </button>
+            </div>
             <input
               type="text"
-              value={effName}
-              onChange={(e) => setEffName(e.target.value)}
-              placeholder="Название эффекта…"
-              className="sm:col-span-4 px-3 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+              value={effDescription}
+              onChange={(e) => setEffDescription(e.target.value)}
+              placeholder="Краткое описание эффекта…"
+              className="w-full px-3 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
             />
-            <select
-              value={effKind}
-              onChange={(e) => setEffKind(e.target.value as 'buff' | 'debuff')}
-              className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
-            >
-              <option value="buff">Бонус</option>
-              <option value="debuff">Штраф</option>
-            </select>
-            <input
-              type="text"
-              value={effSkillMod}
-              onChange={(e) => setEffSkillMod(e.target.value)}
-              placeholder="Навык ±%"
-              className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary font-mono-data"
-            />
-            <input
-              type="text"
-              value={effDuration}
-              onChange={(e) => setEffDuration(e.target.value)}
-              placeholder="Срок"
-              className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
-            />
-            <button
-              type="button"
-              onClick={handleAddEffect}
-              disabled={!effName.trim()}
-              className="sm:col-span-2 px-3 py-1.5 rounded-lg bg-accent font-medium disabled:opacity-45"
-            >
-              Добавить
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+              <select
+                value={effIgnoreLevel}
+                onChange={(e) => setEffIgnoreLevel(e.target.value as WoundIgnoreLevel)}
+                className="px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+              >
+                <option value="none">Штраф от ран: учитывать</option>
+                <option value="partial">Игнорировать штраф ран: частично</option>
+                <option value="full">Игнорировать штраф ран: полностью</option>
+              </select>
+              <select
+                value={effIgnoreScope}
+                onChange={(e) => setEffIgnoreScope(e.target.value as WoundIgnoreScope)}
+                disabled={effIgnoreLevel === 'none'}
+                className="px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary disabled:opacity-50"
+              >
+                <option value="roll">Область: на бросок</option>
+                <option value="scene">Область: на сцену</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
+              <select
+                value={effInstAgent}
+                onChange={(e) => setEffInstAgent(e.target.value as InstructionTargetAgent)}
+                className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+              >
+                {(Object.keys(INSTRUCTION_AGENT_LABELS) as InstructionTargetAgent[]).map((a) => (
+                  <option key={a} value={a}>
+                    {INSTRUCTION_AGENT_LABELS[a]}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={effInstText}
+                onChange={(e) => setEffInstText(e.target.value)}
+                placeholder="Временная инструкция агенту (необязательно)…"
+                className="sm:col-span-5 px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+              />
+              <select
+                value={effInstLifecycle}
+                onChange={(e) => setEffInstLifecycle(e.target.value as InstructionLifecycle)}
+                className="sm:col-span-3 px-2 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
+              >
+                <option value="effect">Пока активен эффект</option>
+                <option value="until_hit">До получения урона</option>
+                <option value="combat_end">До конца боя</option>
+              </select>
+              <input
+                type="number"
+                min={1}
+                max={99}
+                value={effInstUses}
+                onChange={(e) => setEffInstUses(e.target.value)}
+                placeholder="Исп."
+                title="Число использований (пусто = без лимита)"
+                className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-surface border border-hairline text-primary font-mono-data"
+              />
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-            <select
-              value={effIgnoreLevel}
-              onChange={(e) => setEffIgnoreLevel(e.target.value as WoundIgnoreLevel)}
-              className="px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
-            >
-              <option value="none">Штраф от ран: учитывать</option>
-              <option value="partial">Игнорировать штраф ран: частично</option>
-              <option value="full">Игнорировать штраф ран: полностью</option>
-            </select>
-            <select
-              value={effIgnoreScope}
-              onChange={(e) => setEffIgnoreScope(e.target.value as WoundIgnoreScope)}
-              disabled={effIgnoreLevel === 'none'}
-              className="px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary disabled:opacity-50"
-            >
-              <option value="roll">Область: на бросок</option>
-              <option value="scene">Область: на сцену</option>
-            </select>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
-            <select
-              value={effInstAgent}
-              onChange={(e) => setEffInstAgent(e.target.value as InstructionTargetAgent)}
-              className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
-            >
-              {(Object.keys(INSTRUCTION_AGENT_LABELS) as InstructionTargetAgent[]).map((a) => (
-                <option key={a} value={a}>
-                  {INSTRUCTION_AGENT_LABELS[a]}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              value={effInstText}
-              onChange={(e) => setEffInstText(e.target.value)}
-              placeholder="Временная инструкция агенту (необязательно)…"
-              className="sm:col-span-5 px-2.5 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
-            />
-            <select
-              value={effInstLifecycle}
-              onChange={(e) => setEffInstLifecycle(e.target.value as InstructionLifecycle)}
-              className="sm:col-span-3 px-2 py-1.5 rounded-lg bg-surface border border-hairline text-primary"
-            >
-              <option value="effect">Пока активен эффект</option>
-              <option value="until_hit">До получения урона</option>
-              <option value="combat_end">До конца боя</option>
-            </select>
-            <input
-              type="number"
-              min={1}
-              max={99}
-              value={effInstUses}
-              onChange={(e) => setEffInstUses(e.target.value)}
-              placeholder="Исп."
-              title="Число использований (пусто = без лимита)"
-              className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-surface border border-hairline text-primary font-mono-data"
-            />
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Resources */}

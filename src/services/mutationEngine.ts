@@ -30,11 +30,13 @@ import type {
   RejectedGmOperation,
   RumorRecord,
   WorldCalendarEvent,
+  WorldSchema,
   WorldTechniqueDef,
   WoundStage,
 } from '../types/index.ts';
 import { sanitizeWorldRealism } from './worldSwitches.ts';
 import { sanitizeRumorReliability } from './rumors.ts';
+import { isRawQuestId } from './wounds.ts';
 import {
   sanitizeBodyMeasurements,
   sanitizeBodySensitivity,
@@ -46,6 +48,11 @@ import {
   applyAsymmetricTrustDelta,
   buildFullNpcFromSchema,
 } from './creationSchema.ts';
+import {
+  findCodexCharacterMatch,
+  instantiateCharacterFromCodex,
+  syncCanonNpcOnEncounter,
+} from './canonTimeline.ts';
 
 const ALLOWED_OP_TYPES = new Set<GmOperationType>([
   'character.upsert',
@@ -608,6 +615,7 @@ function findCharacter(characters: CharacterProfile[], target: string): Characte
 function applySingleOperation(
   campaign: Campaign,
   op: GmOperation,
+  world?: WorldSchema,
 ): { next: Campaign; before: string; after: string } {
   const p = op.payload;
   const now = new Date().toISOString();
@@ -868,6 +876,59 @@ function applySingleOperation(
       }
 
       const name = typeof p.name === 'string' && p.name.trim() ? p.name.trim() : op.target;
+      const codexMatch =
+        findCodexCharacterMatch(world, op.target) ?? findCodexCharacterMatch(world, name);
+      if (codexMatch) {
+        const existingCanon = campaign.characters.find(
+          (c) =>
+            c.codexId === codexMatch.id ||
+            c.name.toLowerCase() === codexMatch.name.toLowerCase(),
+        );
+        const nextDiscovered = Array.from(
+          new Set([...(campaign.discoveredCodexIds ?? []), codexMatch.id]),
+        );
+        if (existingCanon) {
+          const synced: CharacterProfile = {
+            ...syncCanonNpcOnEncounter(existingCanon, codexMatch),
+            inScene: typeof p.inScene === 'boolean' ? p.inScene : true,
+            wound: toWound(p.wound) ?? existingCanon.wound,
+            locationId:
+              typeof p.locationId === 'string' ? p.locationId : existingCanon.locationId,
+            relationship:
+              typeof p.relationship === 'string' ? p.relationship : existingCanon.relationship,
+          };
+          return {
+            next: {
+              ...campaign,
+              discoveredCodexIds: nextDiscovered,
+              characters: campaign.characters.map((c) => (c.id === existingCanon.id ? synced : c)),
+            },
+            before: `${existingCanon.name}: в сцене=${existingCanon.inScene}`,
+            after: `${synced.name}: возвращён из канона (в сцене=${synced.inScene})`,
+          };
+        }
+        const fromCodex = instantiateCharacterFromCodex(codexMatch, campaign, world);
+        const instantiated: CharacterProfile = {
+          ...fromCodex,
+          inScene: typeof p.inScene === 'boolean' ? p.inScene : true,
+          inParty: typeof p.inParty === 'boolean' ? p.inParty : fromCodex.inParty,
+          wound: toWound(p.wound) ?? fromCodex.wound,
+          locationId:
+            typeof p.locationId === 'string' ? p.locationId : fromCodex.locationId,
+          relationship:
+            typeof p.relationship === 'string' ? p.relationship : fromCodex.relationship,
+        };
+        return {
+          next: {
+            ...campaign,
+            discoveredCodexIds: nextDiscovered,
+            characters: [...campaign.characters, instantiated],
+          },
+          before: 'отсутствовал в кампании',
+          after: `${instantiated.name} (введён из кодекса мира)`,
+        };
+      }
+
       const newStats = isRecord(p.stats)
         ? Object.fromEntries(
             Object.entries(p.stats).filter(
@@ -882,7 +943,7 @@ function applySingleOperation(
             ),
           )
         : {};
-      const baseNpc = buildFullNpcFromSchema(undefined, {
+      const baseNpc = buildFullNpcFromSchema(world, {
         id: makeId('npc'),
         name,
         title: typeof p.title === 'string' ? p.title : 'Персонаж мира',
@@ -1399,15 +1460,23 @@ function applySingleOperation(
     }
 
     case 'quest.upsert': {
-      const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : op.target;
+      const providedTitle =
+        typeof p.title === 'string' && p.title.trim() && !isRawQuestId(p.title.trim())
+          ? p.title.trim()
+          : '';
+      const targetIsRawId = isRawQuestId(op.target);
       const existing = campaign.quests.find(
-        (q) => q.id === op.target || q.title.toLowerCase() === title.toLowerCase(),
+        (q) =>
+          q.id === op.target ||
+          (providedTitle ? q.title.toLowerCase() === providedTitle.toLowerCase() : false) ||
+          (!targetIsRawId && q.title.toLowerCase() === op.target.toLowerCase()),
       );
       const status =
         p.status === 'active' || p.status === 'completed' || p.status === 'failed'
           ? p.status
           : existing?.status ?? 'active';
       if (existing) {
+        const nextTitle = providedTitle || existing.title;
         return {
           next: {
             ...campaign,
@@ -1415,7 +1484,7 @@ function applySingleOperation(
               q.id === existing.id
                 ? {
                     ...q,
-                    title,
+                    title: nextTitle,
                     status,
                     progress: typeof p.progress === 'string' ? p.progress : q.progress,
                     description: typeof p.description === 'string' ? p.description : q.description,
@@ -1424,16 +1493,28 @@ function applySingleOperation(
             ),
           },
           before: `${existing.title}: ${existing.status}`,
-          after: `${title}: ${status}`,
+          after: `${nextTitle}: ${status}`,
         };
       }
+      const fallbackText =
+        (typeof p.progress === 'string' && p.progress.trim()) ||
+        (typeof p.description === 'string' && p.description.trim()) ||
+        '';
+      const newTitle =
+        providedTitle ||
+        (!targetIsRawId && op.target.trim() ? op.target.trim() : '') ||
+        (fallbackText
+          ? fallbackText.length > 64
+            ? `${fallbackText.slice(0, 61).trim()}…`
+            : fallbackText
+          : 'Новое задание');
       return {
         next: {
           ...campaign,
           quests: [
             {
               id: makeId('q'),
-              title,
+              title: newTitle,
               status,
               description: typeof p.description === 'string' ? p.description : '',
               progress: typeof p.progress === 'string' ? p.progress : 'Новое задание.',
@@ -1442,7 +1523,7 @@ function applySingleOperation(
           ],
         },
         before: 'отсутствовало',
-        after: `создано задание «${title}»`,
+        after: `создано задание «${newTitle}»`,
       };
     }
 
@@ -2621,7 +2702,7 @@ export function applyGmOperations(
   campaign: Campaign,
   operations: GmOperation[],
   source: 'turn' | 'gm-chat',
-  options?: { bypassManualOverrides?: boolean },
+  options?: { bypassManualOverrides?: boolean; world?: WorldSchema },
 ): {
   updated: Campaign;
   auditEntries: GmAuditEntry[];
@@ -2672,7 +2753,7 @@ export function applyGmOperations(
 
     if (!split.allowedOp) continue;
     const effectiveOp = split.allowedOp;
-    const result = applySingleOperation(current, effectiveOp);
+    const result = applySingleOperation(current, effectiveOp, options?.world);
     current = result.next;
     const hasSecretRelationPayload =
       effectiveOp.type === 'character.upsert' &&
@@ -2773,6 +2854,7 @@ export function processGmOperationsPacket(
   campaign: Campaign,
   rawPacket: unknown,
   source: 'turn' | 'gm-chat',
+  world?: WorldSchema,
 ): {
   updated: Campaign;
   appliedCount: number;
@@ -2821,7 +2903,7 @@ export function processGmOperationsPacket(
   let overrideConflictCount = 0;
   let appliedSummaries: string[] = [];
   if (toApply.length > 0) {
-    const applied = applyGmOperations(nextCampaign, toApply, source);
+    const applied = applyGmOperations(nextCampaign, toApply, source, { world });
     nextCampaign = applied.updated;
     overrideConflictCount = applied.conflicts.length;
     appliedSummaries = applied.auditEntries

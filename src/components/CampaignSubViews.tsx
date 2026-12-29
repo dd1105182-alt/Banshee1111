@@ -20,7 +20,10 @@ import {
 import {
   type ApiSettings,
   type Campaign,
+  type CharacterProfile,
+  type CharacterSheetTab,
   type ChronicleTab,
+  type CodexCharacterEntry,
   type CompressionLevel,
   type FontId,
   type GmControlMode,
@@ -59,6 +62,16 @@ import {
 import { WORLD_RULE_MODULES } from '../data/worldModules.ts';
 import { SafeBackdrop, SafePortrait } from './shared/AvatarFallback.tsx';
 import { WOUND_LABELS } from './shared/NarrativeText.tsx';
+import { getReadableQuestTitle, getWoundStatusSummary } from '../services/wounds.ts';
+import { ROMANCE_MODE_DESCRIPTIONS } from '../services/romance.ts';
+import {
+  exportCharacterAsJson,
+  getCurrentDateOrder,
+  instantiateCharacterFromCodex,
+} from '../services/canonTimeline.ts';
+import { CharacterCodexSidebar } from './CharacterCodexSidebar.tsx';
+import { CharacterLifePanel } from './CharacterLifePanel.tsx';
+import { TimelineBookmarksPanel } from './TimelineBookmarksPanel.tsx';
 import { AbilityIcon } from './shared/AbilityIcons.tsx';
 import { GmReviewBadge } from './shared/CustomEntityHelpers.tsx';
 import { CustomGearEditor } from './CustomGearEditor.tsx';
@@ -259,9 +272,15 @@ interface CharactersTabProps {
   world: WorldSchema | undefined;
   apiSettings: ApiSettings;
   onUpdateCampaign: (next: Campaign) => void;
+  onUpdateCharacterById?: (
+    charId: string,
+    updater: (prev: CharacterProfile) => CharacterProfile,
+  ) => void;
   onSaveWorld?: (world: WorldSchema) => void;
   onNotice: (msg: string) => void;
   initialCharacterId?: string | null;
+  onConsumeInitialCharacter?: () => void;
+  romanceMode?: RomanceLevel;
 }
 
 export function CharactersTab({
@@ -269,24 +288,69 @@ export function CharactersTab({
   world,
   apiSettings,
   onUpdateCampaign,
+  onUpdateCharacterById,
   onSaveWorld,
   onNotice,
   initialCharacterId,
+  onConsumeInitialCharacter,
+  romanceMode = 'off',
 }: CharactersTabProps) {
   const [section, setSection] = useState<'list' | 'locations'>('list');
-  const [selectedId, setSelectedId] = useState(
+  const [selectedId, setSelectedId] = useState<string>(() =>
     initialCharacterId && campaign.characters.some((c) => c.id === initialCharacterId)
       ? initialCharacterId
       : campaign.characters[0]?.id ?? '',
   );
+  const lastConsumedInitRef = useRef<string | null>(null);
+  const lastCampaignIdRef = useRef<string>(campaign.id);
 
+  // One-shot navigation focus: apply initialCharacterId ONLY when a new ID is passed,
+  // never re-triggering on campaign.characters edits.
   useEffect(() => {
-    if (initialCharacterId && campaign.characters.some((c) => c.id === initialCharacterId)) {
+    if (!initialCharacterId) {
+      lastConsumedInitRef.current = null;
+      return;
+    }
+    if (lastConsumedInitRef.current === initialCharacterId) return;
+    if (campaign.characters.some((c) => c.id === initialCharacterId)) {
+      lastConsumedInitRef.current = initialCharacterId;
       setSection('list');
       setSelectedId(initialCharacterId);
+      onConsumeInitialCharacter?.();
     }
-  }, [initialCharacterId, campaign.characters]);
-  const [sheetTab, setSheetTab] = useState<'profile' | 'form' | 'abilities' | 'family'>('profile');
+  }, [initialCharacterId, campaign.characters, onConsumeInitialCharacter]);
+
+  // Only fall back to characters[0] when switching campaign or when the selected
+  // character was actually deleted — never during active editing.
+  useEffect(() => {
+    const campaignChanged = lastCampaignIdRef.current !== campaign.id;
+    lastCampaignIdRef.current = campaign.id;
+    const stillExists = campaign.characters.some((c) => c.id === selectedId);
+    if (campaignChanged || !stillExists) {
+      const nextId =
+        initialCharacterId && campaign.characters.some((c) => c.id === initialCharacterId)
+          ? initialCharacterId
+          : campaign.characters[0]?.id ?? '';
+      if (nextId !== selectedId) {
+        setSelectedId(nextId);
+      }
+    }
+  }, [campaign.id, campaign.characters, selectedId, initialCharacterId]);
+
+  const patchCharacterById = (
+    charId: string,
+    updater: (prev: CharacterProfile) => CharacterProfile,
+  ) => {
+    if (onUpdateCharacterById) {
+      onUpdateCharacterById(charId, updater);
+      return;
+    }
+    onUpdateCampaign({
+      ...campaign,
+      characters: campaign.characters.map((c) => (c.id === charId ? updater(c) : c)),
+    });
+  };
+  const [sheetTab, setSheetTab] = useState<CharacterSheetTab>('who');
   const [abilityModalOpen, setAbilityModalOpen] = useState(false);
   const [editingAbility, setEditingAbility] = useState<WorldTechniqueDef | undefined>(undefined);
   const [catalogOpen, setCatalogOpen] = useState(false);
@@ -294,6 +358,37 @@ export function CharactersTab({
   const [npcDesc, setNpcDesc] = useState('');
   const [npcLocId, setNpcLocId] = useState(campaign.currentLocationId);
   const [npcGenerating, setNpcGenerating] = useState(false);
+
+  const handleIntroduceCodexEntry = (entry: CodexCharacterEntry) => {
+    const existing = campaign.characters.find(
+      (c) =>
+        c.codexId === entry.id ||
+        c.name.toLowerCase() === entry.name.toLowerCase(),
+    );
+    const nextDiscovered = Array.from(
+      new Set([...(campaign.discoveredCodexIds ?? []), entry.id]),
+    );
+    if (existing) {
+      onUpdateCampaign({
+        ...campaign,
+        discoveredCodexIds: nextDiscovered,
+        characters: campaign.characters.map((c) =>
+          c.id === existing.id ? { ...c, inScene: true } : c,
+        ),
+      });
+      setSelectedId(existing.id);
+      onNotice(`Персонаж «${existing.name}» открыт и переведён в сцену.`);
+      return;
+    }
+    const created = instantiateCharacterFromCodex(entry, campaign, world);
+    onUpdateCampaign({
+      ...campaign,
+      discoveredCodexIds: nextDiscovered,
+      characters: [...campaign.characters, created],
+    });
+    setSelectedId(created.id);
+    onNotice(`Персонаж канона «${created.name}» введён в сцену.`);
+  };
 
   const active = campaign.characters.find((c) => c.id === selectedId) ?? campaign.characters[0];
   const canShowFamilyTab = shouldShowFamilyTreeTab(campaign.modules, active);
@@ -309,18 +404,9 @@ export function CharactersTab({
     antiMetagame: Boolean(campaign.modules.worldRuleToggles.antiMetagame),
   };
 
-  // Strict invariant: if switching to player or disabling module, leave 'family' tab immediately
-  useEffect(() => {
-    if (sheetTab === 'family' && !canShowFamilyTab) {
-      setSheetTab('profile');
-    }
-  }, [sheetTab, canShowFamilyTab]);
 
   const toggleScene = (id: string) => {
-    onUpdateCampaign({
-      ...campaign,
-      characters: campaign.characters.map((c) => (c.id === id ? { ...c, inScene: !c.inScene } : c)),
-    });
+    patchCharacterById(id, (c) => ({ ...c, inScene: !c.inScene }));
   };
 
   const handleAddAbilityToActive = (
@@ -392,17 +478,25 @@ export function CharactersTab({
         apiSettings,
         trimmed,
         npcLocId,
+        world,
       );
+      const existsIdx = campaign.characters.findIndex((c) => c.id === npc.id);
+      const nextCharacters =
+        existsIdx >= 0
+          ? campaign.characters.map((c) => (c.id === npc.id ? npc : c))
+          : [...campaign.characters, npc];
       onUpdateCampaign({
         ...campaign,
-        characters: [...campaign.characters, npc],
+        characters: nextCharacters,
       });
       setSelectedId(npc.id);
       setSection('list');
       onNotice(
-        usedMock
-          ? `NPC «${npc.name}» создан из описания (локальный шаблон).`
-          : `NPC «${npc.name}» сгенерирован моделью и добавлен.`,
+        existsIdx >= 0
+          ? `Каноничный NPC «${npc.name}» уже есть — возвращён в сцену без дубликата.`
+          : usedMock
+            ? `NPC «${npc.name}» создан из описания (локальный шаблон).`
+            : `NPC «${npc.name}» сгенерирован моделью и добавлен.`,
       );
     } finally {
       setNpcGenerating(false);
@@ -542,32 +636,21 @@ export function CharactersTab({
         />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-4 divide-y divide-[var(--border-hairline)] border border-hairline rounded-xl bg-surface overflow-hidden self-start">
-            {campaign.characters.map((char) => (
-              <button
-                key={char.id}
-                type="button"
-                onClick={() => setSelectedId(char.id)}
-                className={`w-full text-left p-4 flex items-center gap-3.5 transition-colors ${
-                  active?.id === char.id ? 'bg-elevated' : 'hover:bg-theme-hover'
-                }`}
-              >
-                <SafePortrait src={getCharacterAvatar(char)} alt={char.name} name={char.name} className="w-12 h-12" />
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-primary truncate">{char.name}</p>
-                  <p className="text-xs text-muted truncate">
-                    {char.isPlayer ? 'Игрок' : 'NPC'}
-                    {char.species?.trim() ? ` · ${char.species.trim()}` : ''}
-                    <span className="mx-1.5" aria-hidden="true">·</span>
-                    {char.inScene ? 'в сцене' : 'за кадром'}
-                  </p>
-                </div>
-              </button>
-            ))}
-          </div>
+          <CharacterCodexSidebar
+            characters={campaign.characters}
+            world={world}
+            discoveredCodexIds={campaign.discoveredCodexIds ?? []}
+            activeCharacterId={active?.id}
+            currentDateOrder={getCurrentDateOrder(campaign, world)}
+            onSelectCharacter={(id) => setSelectedId(id)}
+            onIntroduceCodexEntry={handleIntroduceCodexEntry}
+          />
 
           {active && (
-            <div className="lg:col-span-8 p-6 rounded-xl bg-surface border border-hairline space-y-6">
+            <div
+              key={active.id}
+              className="lg:col-span-8 p-6 rounded-xl bg-surface border border-hairline space-y-6"
+            >
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-hairline pb-5">
                 <div className="flex items-center gap-4">
                   <SafePortrait src={getCharacterAvatar(active)} alt={active.name} name={active.name} className="w-20 h-20" />
@@ -578,71 +661,86 @@ export function CharactersTab({
                       {active.species?.trim() ? ` · ${active.species.trim()}` : ''}
                     </p>
                     <p className="mt-1 text-xs text-muted">
-                      Состояние: {WOUND_LABELS[active.wound]}
+                      Состояние: {getWoundStatusSummary(active).label}
                       {active.relationship ? ` · ${active.relationship}` : ''}
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => toggleScene(active.id)}
-                  className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-hairline bg-elevated hover:bg-theme-hover text-primary whitespace-nowrap shrink-0"
-                >
-                  {active.inScene ? 'Убрать из сцены' : 'Вернуть в сцену'}
-                </button>
-              </div>
-
-              {/* Character Sheet Sub-tabs: Профиль | Форма | Умения */}
-              <div className="inline-flex flex-wrap p-1 rounded-lg bg-elevated border border-hairline">
-                <button
-                  type="button"
-                  onClick={() => setSheetTab('profile')}
-                  className={`px-3.5 py-1.5 text-xs rounded-md transition-colors ${
-                    sheetTab === 'profile' ? 'bg-accent font-medium' : 'text-secondary hover:text-primary'
-                  }`}
-                >
-                  Профиль
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSheetTab('form')}
-                  className={`px-3.5 py-1.5 text-xs rounded-md transition-colors ${
-                    sheetTab === 'form' ? 'bg-accent font-medium' : 'text-secondary hover:text-primary'
-                  }`}
-                >
-                  Форма
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSheetTab('abilities')}
-                  className={`px-3.5 py-1.5 text-xs rounded-md transition-colors ${
-                    sheetTab === 'abilities' ? 'bg-accent font-medium' : 'text-secondary hover:text-primary'
-                  }`}
-                >
-                  Умения ({active.techniques.length})
-                </button>
-                {canShowFamilyTab && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => setSheetTab('family')}
-                    className={`px-3.5 py-1.5 text-xs rounded-md transition-colors ${
-                      sheetTab === 'family' ? 'bg-accent font-medium' : 'text-secondary hover:text-primary'
-                    }`}
+                    onClick={() => {
+                      exportCharacterAsJson(active, world);
+                      onNotice(`Экспортирован JSON персонажа «${active.name}».`);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-hairline bg-elevated hover:bg-theme-hover text-primary whitespace-nowrap"
                   >
-                    Семья ({active.family?.length ?? 0})
+                    <Download className="w-3.5 h-3.5" />
+                    Экспорт JSON
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => toggleScene(active.id)}
+                    className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-hairline bg-elevated hover:bg-theme-hover text-primary whitespace-nowrap"
+                  >
+                    {active.inScene ? 'Убрать из сцены' : 'Вернуть в сцену'}
+                  </button>
+                </div>
               </div>
 
-              {sheetTab === 'family' && canShowFamilyTab ? (
-                <FamilyTreePanel
-                  campaign={campaign}
+              {/* Character Sheet 6 Banshee Sub-tabs */}
+              <div className="inline-flex flex-wrap gap-0.5 p-1 rounded-lg bg-elevated border border-hairline">
+                {(
+                  [
+                    { id: 'who', label: 'Кто это' },
+                    { id: 'family', label: `Семья (${(active.relations?.length ?? 0) + (active.family?.length ?? 0)})` },
+                    { id: 'form', label: 'Форма' },
+                    { id: 'items', label: `Вещи (${active.inventory.length})` },
+                    { id: 'abilities', label: `Умения (${active.techniques.length})` },
+                    { id: 'life', label: 'Жизнь' },
+                  ] as { id: CharacterSheetTab; label: string }[]
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSheetTab(tab.id)}
+                    className={`px-3 py-1.5 text-xs rounded-md transition-colors ${
+                      sheetTab === tab.id ? 'bg-accent font-medium' : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {sheetTab === 'who' ? (
+                <CharacterFullEditor
+                  section="who"
                   character={active}
-                  onUpdateCampaign={onUpdateCampaign}
+                  allCharacters={campaign.characters}
+                  world={world}
+                  worldCruelty={campaign.modules.realismSettings?.worldCrueltyAndThreats ?? 25}
+                  allowPhysiqueStatBonus={Boolean(
+                    campaign.modules.realismSettings?.allowPhysiqueStatBonus,
+                  )}
+                  realismSettings={campaign.modules.realismSettings}
+                  antiMetagame={campaign.modules.worldRuleToggles.antiMetagame}
+                  romanceMode={romanceMode}
+                  onChange={(nextChar) =>
+                    patchCharacterById(active.id, () => nextChar)
+                  }
                 />
-              ) : sheetTab === 'profile' ? (
+              ) : sheetTab === 'family' ? (
                 <div className="space-y-6">
+                  {canShowFamilyTab && (
+                    <FamilyTreePanel
+                      campaign={campaign}
+                      character={active}
+                      onUpdateCampaign={onUpdateCampaign}
+                    />
+                  )}
                   <CharacterFullEditor
+                    section="family"
                     character={active}
                     allCharacters={campaign.characters}
                     world={world}
@@ -652,45 +750,11 @@ export function CharactersTab({
                     )}
                     realismSettings={campaign.modules.realismSettings}
                     antiMetagame={campaign.modules.worldRuleToggles.antiMetagame}
+                    romanceMode={romanceMode}
                     onChange={(nextChar) =>
-                      onUpdateCampaign({
-                        ...campaign,
-                        characters: campaign.characters.map((c) =>
-                          c.id === nextChar.id ? nextChar : c,
-                        ),
-                      })
+                      patchCharacterById(active.id, () => nextChar)
                     }
                   />
-
-                  <div className="space-y-4 pt-3 border-t border-hairline">
-                    <CustomGearEditor
-                      equipment={active.equipment}
-                      inventory={active.inventory}
-                      world={world}
-                      apiSettings={apiSettings}
-                      reviewContext={reviewContext}
-                      heading="Снаряжение и инвентарь"
-                      onChange={({ equipment, inventory }) =>
-                        onUpdateCampaign({
-                          ...campaign,
-                          characters: campaign.characters.map((c) =>
-                            c.id === active.id ? { ...c, equipment, inventory } : c,
-                          ),
-                        })
-                      }
-                    />
-                    <EquipmentModifiersPanel
-                      character={active}
-                      onChange={(nextChar) =>
-                        onUpdateCampaign({
-                          ...campaign,
-                          characters: campaign.characters.map((c) =>
-                            c.id === nextChar.id ? nextChar : c,
-                          ),
-                        })
-                      }
-                    />
-                  </div>
                 </div>
               ) : sheetTab === 'form' ? (
                 <CharacterFormTab
@@ -698,18 +762,86 @@ export function CharactersTab({
                   world={world}
                   apiSettings={apiSettings}
                   reviewContext={reviewContext}
+                  currentTurn={campaign.turnCount}
+                  currentDateLabel={`День ${campaign.calendar.day}, ${String(campaign.calendar.hour).padStart(2, '0')}:00`}
+                  onOpenBody={() => {
+                    setSheetTab('who');
+                    window.setTimeout(() => {
+                      const el = document.querySelector('[data-body-section="true"]');
+                      if (el instanceof HTMLElement) {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }
+                    }, 50);
+                  }}
                   onChange={(nextChar) =>
-                    onUpdateCampaign({
-                      ...campaign,
-                      characters: campaign.characters.map((c) =>
-                        c.id === nextChar.id ? nextChar : c,
-                      ),
-                    })
+                    patchCharacterById(active.id, () => nextChar)
                   }
                 />
+              ) : sheetTab === 'items' ? (
+                <div className="space-y-4">
+                  <CustomGearEditor
+                    equipment={active.equipment}
+                    inventory={active.inventory}
+                    world={world}
+                    apiSettings={apiSettings}
+                    reviewContext={reviewContext}
+                    heading="Снаряжение и инвентарь"
+                    onChange={({ equipment, inventory }) =>
+                      patchCharacterById(active.id, (c) => ({ ...c, equipment, inventory }))
+                    }
+                  />
+                  <EquipmentModifiersPanel
+                    character={active}
+                    onChange={(nextChar) =>
+                      patchCharacterById(active.id, () => nextChar)
+                    }
+                  />
+                </div>
+              ) : sheetTab === 'life' ? (
+                <div className="space-y-6">
+                  <CharacterLifePanel
+                    character={active}
+                    defaultDateLabel={`День ${campaign.calendar.day}, ${campaign.calendar.year} г.`}
+                    onChange={(nextChar) =>
+                      patchCharacterById(active.id, () => nextChar)
+                    }
+                  />
+                  <CharacterFullEditor
+                    section="life"
+                    character={active}
+                    allCharacters={campaign.characters}
+                    world={world}
+                    worldCruelty={campaign.modules.realismSettings?.worldCrueltyAndThreats ?? 25}
+                    allowPhysiqueStatBonus={Boolean(
+                      campaign.modules.realismSettings?.allowPhysiqueStatBonus,
+                    )}
+                    realismSettings={campaign.modules.realismSettings}
+                    antiMetagame={campaign.modules.worldRuleToggles.antiMetagame}
+                    romanceMode={romanceMode}
+                    onChange={(nextChar) =>
+                      patchCharacterById(active.id, () => nextChar)
+                    }
+                  />
+                </div>
               ) : (
                 <div className="space-y-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CharacterFullEditor
+                    section="abilities"
+                    character={active}
+                    allCharacters={campaign.characters}
+                    world={world}
+                    worldCruelty={campaign.modules.realismSettings?.worldCrueltyAndThreats ?? 25}
+                    allowPhysiqueStatBonus={Boolean(
+                      campaign.modules.realismSettings?.allowPhysiqueStatBonus,
+                    )}
+                    realismSettings={campaign.modules.realismSettings}
+                    antiMetagame={campaign.modules.worldRuleToggles.antiMetagame}
+                    romanceMode={romanceMode}
+                    onChange={(nextChar) =>
+                      patchCharacterById(active.id, () => nextChar)
+                    }
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-hairline">
                     <p className="text-xs text-secondary">
                       Активные приёмы и способности персонажа для проверок судьи и рассказчика.
                     </p>
@@ -1626,11 +1758,12 @@ interface WorldTabProps {
   world: WorldSchema | undefined;
   apiSettings?: ApiSettings;
   onUpdateCampaign: (next: Campaign) => void;
+  onSaveWorld?: (world: WorldSchema) => void;
   onNotice?: (msg: string) => void;
 }
 
-export function WorldTab({ campaign, world, apiSettings, onUpdateCampaign, onNotice }: WorldTabProps) {
-  const [worldSub, setWorldSub] = useState<'world' | 'pacts'>('world');
+export function WorldTab({ campaign, world, apiSettings, onUpdateCampaign, onSaveWorld, onNotice }: WorldTabProps) {
+  const [worldSub, setWorldSub] = useState<'world' | 'timeline' | 'pacts'>('world');
   const loc = campaign.locations.find((l) => l.id === campaign.currentLocationId);
   const monthName = world?.months[campaign.calendar.monthIndex % world.months.length] ?? 'Месяц';
   const calendarEvents = campaign.calendarEvents ?? [];
@@ -1710,6 +1843,17 @@ export function WorldTab({ campaign, world, apiSettings, onUpdateCampaign, onNot
         </button>
         <button
           type="button"
+          onClick={() => setWorldSub('timeline')}
+          className={`px-4 py-2 text-xs font-medium rounded-lg border transition-colors ${
+            worldSub === 'timeline'
+              ? 'border-[var(--accent)] bg-accent-soft text-accent'
+              : 'border-hairline bg-surface text-secondary hover:text-primary'
+          }`}
+        >
+          Таймлайн и старт
+        </button>
+        <button
+          type="button"
           onClick={() => setWorldSub('pacts')}
           className={`px-4 py-2 text-xs font-medium rounded-lg border transition-colors ${
             worldSub === 'pacts'
@@ -1722,7 +1866,15 @@ export function WorldTab({ campaign, world, apiSettings, onUpdateCampaign, onNot
         </button>
       </div>
 
-      {worldSub === 'pacts' ? (
+      {worldSub === 'timeline' ? (
+        <TimelineBookmarksPanel
+          campaign={campaign}
+          world={world}
+          onUpdateCampaign={onUpdateCampaign}
+          onSaveWorld={onSaveWorld}
+          onNotice={onNotice}
+        />
+      ) : worldSub === 'pacts' ? (
         <PactsPanel
           campaign={campaign}
           apiSettings={apiSettings}
@@ -1899,7 +2051,7 @@ export function WorldTab({ campaign, world, apiSettings, onUpdateCampaign, onNot
               retiredQuests.map((q) => (
                 <div key={q.id} className="flex items-center justify-between gap-2 text-xs">
                   <span className="text-secondary truncate">
-                    {q.title} · {q.status === 'completed' ? 'завершено' : 'провалено'}
+                    {getReadableQuestTitle(q)} · {q.status === 'completed' ? 'завершено' : 'провалено'}
                   </span>
                   <button
                     type="button"
@@ -2464,28 +2616,45 @@ export function GameSettingsTab({
         </div>
         <div className="space-y-2">
           <span className="text-xs text-secondary block">Романтические сцены</span>
-          <div className="inline-flex flex-wrap gap-1.5 p-1 rounded-lg bg-surface border border-hairline">
-            {(
-              [
-                { id: 'off', label: 'Выключено' },
-                { id: 'medium', label: 'Средне' },
-                { id: 'on', label: 'Включено' },
-              ] as { id: RomanceLevel; label: string }[]
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onUpdateReading({ ...readingSettings, romanceLevel: opt.id })}
-                className={`px-4 py-1.5 text-xs rounded-md transition-colors ${
-                  readingSettings.romanceLevel === opt.id
-                    ? 'bg-accent font-medium'
-                    : 'text-secondary hover:text-primary'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          {(() => {
+            const activeRomanceMode: RomanceLevel =
+              readingSettings.romanceScenesMode ?? readingSettings.romanceLevel ?? 'off';
+            return (
+              <>
+                <div className="inline-flex flex-wrap gap-1.5 p-1 rounded-lg bg-surface border border-hairline">
+                  {(
+                    [
+                      { id: 'off', label: 'Выключено' },
+                      { id: 'medium', label: 'Средне' },
+                      { id: 'on', label: 'Включено' },
+                    ] as { id: RomanceLevel; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateReading({
+                          ...readingSettings,
+                          romanceLevel: opt.id,
+                          romanceScenesMode: opt.id,
+                        })
+                      }
+                      className={`px-4 py-1.5 text-xs rounded-md transition-colors ${
+                        activeRomanceMode === opt.id
+                          ? 'bg-accent font-medium'
+                          : 'text-secondary hover:text-primary'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-muted leading-relaxed">
+                  {ROMANCE_MODE_DESCRIPTIONS[activeRomanceMode]}
+                </p>
+              </>
+            );
+          })()}
         </div>
       </section>
 

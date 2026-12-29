@@ -1,4 +1,5 @@
-import type { SmartDiceRoll, WoundStage } from '../../types/index.ts';
+import type { RomanceUpdate, SmartDiceRoll, WoundStage } from '../../types/index.ts';
+import { isValidRomanceStage } from '../romance.ts';
 
 export interface ParsedNarratorTurn {
   narrative: string;
@@ -16,6 +17,7 @@ export interface ParsedNarratorTurn {
   pendingCounterActions?: { actorName: string; action: string }[];
   combatEnded?: boolean;
   diceRoll?: SmartDiceRoll | null;
+  romanceUpdates?: RomanceUpdate[];
   appliedFields: string[];
   ignoredFields: string[];
   parseError?: string;
@@ -291,6 +293,39 @@ export function parseNarratorOutput(rawText: string): ParsedNarratorTurn {
       }
     }
 
+    let romanceUpdates: RomanceUpdate[] | undefined;
+    if (parsed.romanceUpdates !== undefined) {
+      if (Array.isArray(parsed.romanceUpdates)) {
+        const cleaned: RomanceUpdate[] = [];
+        for (const item of parsed.romanceUpdates) {
+          if (!isRecord(item) || typeof item.npcId !== 'string' || !item.npcId.trim()) {
+            ignoredFields.push('romanceUpdates[]');
+            continue;
+          }
+          const upd: RomanceUpdate = { npcId: item.npcId.trim() };
+          if (typeof item.attractionDelta === 'number' && Number.isFinite(item.attractionDelta)) {
+            upd.attractionDelta = Math.round(item.attractionDelta);
+          }
+          if (isValidRomanceStage(item.newStage)) {
+            upd.newStage = item.newStage;
+          }
+          if (typeof item.initiativeAction === 'string' && item.initiativeAction.trim()) {
+            upd.initiativeAction = item.initiativeAction.trim();
+          }
+          if (typeof item.reason === 'string' && item.reason.trim()) {
+            upd.reason = item.reason.trim();
+          }
+          cleaned.push(upd);
+        }
+        if (cleaned.length > 0) {
+          romanceUpdates = cleaned;
+          appliedFields.push('romanceUpdates');
+        }
+      } else {
+        ignoredFields.push('romanceUpdates');
+      }
+    }
+
     const parseError =
       ignoredFields.length > 0
         ? `Часть полей ответа имела неверный формат и была пропущена: ${ignoredFields.join(', ')}.`
@@ -312,6 +347,7 @@ export function parseNarratorOutput(rawText: string): ParsedNarratorTurn {
       pendingCounterActions,
       combatEnded,
       diceRoll,
+      romanceUpdates,
       appliedFields,
       ignoredFields,
       parseError,

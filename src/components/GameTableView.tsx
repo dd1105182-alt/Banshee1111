@@ -55,6 +55,7 @@ import { MediaAttachmentCard } from './MediaAttachmentCard.tsx';
 import { SafeBackdrop, SafePortrait } from './shared/AvatarFallback.tsx';
 import { ResourceGlyph } from './shared/CustomEntityHelpers.tsx';
 import { NarrativeText, WOUND_LABELS } from './shared/NarrativeText.tsx';
+import { getReadableQuestTitle } from '../services/wounds.ts';
 
 interface GameTableViewProps {
   campaign: Campaign;
@@ -1396,12 +1397,24 @@ export function GameTableView({
                     <div className="space-y-3">
                       {campaign.quests
                         .filter((q) => q.status === 'active')
-                        .map((quest) => (
-                          <div key={quest.id} className="space-y-1">
-                            <p className="text-xs font-medium text-primary">{quest.title}</p>
-                            <p className="text-xs text-secondary leading-relaxed">{quest.progress}</p>
-                          </div>
-                        ))}
+                        .map((quest) => {
+                          const detail = quest.progress.trim() || quest.description.trim();
+                          return (
+                            <div key={quest.id} className="space-y-1 p-2.5 rounded-lg bg-elevated border border-hairline">
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="text-xs font-medium text-primary leading-snug">
+                                  {getReadableQuestTitle(quest)}
+                                </p>
+                                <span className="px-1.5 py-0.5 rounded bg-surface border border-hairline text-[10px] text-accent shrink-0">
+                                  Активно
+                                </span>
+                              </div>
+                              {detail && (
+                                <p className="text-xs text-secondary leading-relaxed">{detail}</p>
+                              )}
+                            </div>
+                          );
+                        })}
                     </div>
                   )}
                 </div>

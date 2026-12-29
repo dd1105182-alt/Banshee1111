@@ -483,6 +483,7 @@ export const INITIAL_STATE: AppState = {
     highlightNames: true,
     suggestReplies: true,
     romanceLevel: 'off',
+    romanceScenesMode: 'off',
   },
   worlds: SEED_WORLDS,
   campaigns: [SEED_CAMPAIGN],

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export const RACE_PRESETS = [
   'Человек',
@@ -35,9 +35,12 @@ export function RaceSelector({
   const [customMode, setCustomMode] = useState<boolean>(
     () => trimmed.length > 0 && !isPresetRace(trimmed),
   );
+  const isCustomInputFocusedRef = useRef(false);
 
-  // Sync customMode when value changes externally (e.g. JSON import or switching character)
+  // Sync customMode only on external changes (e.g. JSON import or switching character),
+  // never collapsing the input while the user is actively typing a custom race name.
   useEffect(() => {
+    if (isCustomInputFocusedRef.current) return;
     if (trimmed.length === 0) return;
     setCustomMode(!isPresetRace(trimmed));
   }, [trimmed]);
@@ -65,6 +68,7 @@ export function RaceSelector({
             if (isPresetRace(trimmed)) onChange('');
             return;
           }
+          isCustomInputFocusedRef.current = false;
           setCustomMode(false);
           onChange(picked);
         }}
@@ -83,6 +87,12 @@ export function RaceSelector({
         <input
           type="text"
           value={value}
+          onFocus={() => {
+            isCustomInputFocusedRef.current = true;
+          }}
+          onBlur={() => {
+            isCustomInputFocusedRef.current = false;
+          }}
           onChange={(e) => onChange(e.target.value)}
           placeholder="Введите свою расу (например, Автоматон, Полуэльф…)"
           aria-label="Своя раса"

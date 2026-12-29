@@ -22,6 +22,12 @@ import type { LlmMessage } from './llm/types.ts';
 import { DEFAULT_WORLD_REALISM_SETTINGS, sanitizeWorldRealism } from './worldSwitches.ts';
 import { buildDefaultCreationSchema, sanitizeCreationSchema } from './creationSchema.ts';
 import {
+  sanitizeCodexCharacters,
+  sanitizeLoreEntries,
+  sanitizeStartBookmarks,
+  sanitizeTimelineEvents,
+} from './canonTimeline.ts';
+import {
   DEFAULT_ART_STYLE,
   DEFAULT_CULTURE,
   DEFAULT_ECONOMY,
@@ -492,6 +498,10 @@ export function migrateWorldSchema(raw: unknown, idx = 0): { world: WorldSchema;
     typeof raw.negativePrompt === 'string' && raw.negativePrompt.trim()
       ? raw.negativePrompt.trim()
       : DEFAULT_NEGATIVE_PROMPT;
+  world.codexCharacters = sanitizeCodexCharacters(raw.codexCharacters);
+  world.loreEntries = sanitizeLoreEntries(raw.loreEntries);
+  world.startBookmarks = sanitizeStartBookmarks(raw.startBookmarks);
+  world.timelineEvents = sanitizeTimelineEvents(raw.timelineEvents);
 
   return { world, migrated };
 }

@@ -23,6 +23,13 @@ import {
   sanitizeMaritalStatus,
   sanitizePartnersCount,
 } from '../data/fetishCatalog.ts';
+import {
+  getReadableQuestTitle,
+  isRawQuestId,
+  migrateWoundSlots,
+} from './wounds.ts';
+import { sanitizeNpcRomanceState } from './romance.ts';
+import { sanitizeTimelineEvents } from './canonTimeline.ts';
 
 const STORAGE_KEY = 'banshee_chronicle_state_v1';
 const CORRUPT_BACKUP_KEY = 'banshee_chronicle_corrupt_backup_v1';
@@ -124,17 +131,14 @@ function migrateProfile(raw: unknown, idx: number): ApiProfile | null {
 
 function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
   if (!isRecord(raw)) return null;
-  const woundRaw = raw.wound;
-  const wound: CharacterProfile['wound'] =
-    woundRaw === 'healthy' ||
-    woundRaw === 'scratch' ||
-    woundRaw === 'wound' ||
-    woundRaw === 'severe'
-      ? woundRaw
-      : 'healthy';
+  const migratedWounds = Array.isArray(raw.wounds)
+    ? (raw.wounds.filter(isRecord) as unknown as NonNullable<CharacterProfile['wounds']>)
+    : undefined;
+  const migratedWoundState = migrateWoundSlots(raw.woundSlots, raw.wound, migratedWounds);
 
+  const rawId = typeof raw.id === 'string' ? raw.id.trim() : '';
   return {
-    id: asString(raw.id, `char_${idx}_${Date.now()}`),
+    id: rawId || `char_${idx}_${Date.now()}`,
     name: asString(raw.name, 'Безымянный персонаж'),
     title: asString(raw.title, ''),
     isPlayer: asBoolean(raw.isPlayer, idx === 0),
@@ -154,7 +158,10 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
     bio: asString(raw.bio, ''),
     personality: asString(raw.personality, ''),
     appearance: asString(raw.appearance, ''),
-    wound,
+    wound: migratedWoundState.stage,
+    woundSlots: migratedWoundState.slots,
+    nearDeath:
+      typeof raw.nearDeath === 'boolean' ? raw.nearDeath : migratedWoundState.nearDeath,
     worldParams: isRecord(raw.worldParams)
       ? (raw.worldParams as Record<string, string>)
       : {},
@@ -385,9 +392,7 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
     goals: Array.isArray(raw.goals)
       ? (raw.goals.filter(isRecord) as unknown as CharacterProfile['goals'])
       : undefined,
-    wounds: Array.isArray(raw.wounds)
-      ? (raw.wounds.filter(isRecord) as unknown as CharacterProfile['wounds'])
-      : undefined,
+    wounds: migratedWounds,
     manualOverrides: isRecord(raw.manualOverrides)
       ? Object.fromEntries(
           Object.entries(raw.manualOverrides).filter(
@@ -408,6 +413,18 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
       : undefined,
     attachments: Array.isArray(raw.attachments)
       ? (raw.attachments.filter(isRecord) as unknown as CharacterProfile['attachments'])
+      : undefined,
+    romanceState: sanitizeNpcRomanceState(raw.romanceState),
+    codexId: typeof raw.codexId === 'string' && raw.codexId.trim() ? raw.codexId.trim() : undefined,
+    chronology: Array.isArray(raw.chronology)
+      ? raw.chronology
+          .filter(isRecord)
+          .filter((e) => typeof e.note === 'string' && e.note.trim().length > 0)
+          .map((e, eIdx) => ({
+            id: asString(e.id, `chr_${idx}_${eIdx}`),
+            dateLabel: asString(e.dateLabel, 'Событие'),
+            note: String(e.note).trim(),
+          }))
       : undefined,
   };
 }
@@ -492,12 +509,27 @@ export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; mi
 
   const rawCharacters = Array.isArray(raw.characters) ? raw.characters : [];
   if (!Array.isArray(raw.characters)) migrated = true;
+  const seenCharIds = new Set<string>();
   const characters = rawCharacters
     .map((entry, cIdx) => {
       if (isRecord(entry) && (typeof entry.alive !== 'boolean' || !Array.isArray(entry.techniques))) {
         migrated = true;
       }
-      return migrateCharacter(entry, cIdx);
+      const ch = migrateCharacter(entry, cIdx);
+      if (!ch) return null;
+      if (seenCharIds.has(ch.id)) {
+        migrated = true;
+        let suffix = 1;
+        let candidate = `${ch.id}_${suffix}`;
+        while (seenCharIds.has(candidate)) {
+          suffix += 1;
+          candidate = `${ch.id}_${suffix}`;
+        }
+        seenCharIds.add(candidate);
+        return { ...ch, id: candidate };
+      }
+      seenCharIds.add(ch.id);
+      return ch;
     })
     .filter((entry): entry is CharacterProfile => entry !== null);
 
@@ -636,7 +668,29 @@ export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; mi
       },
     ]).filter(isRecord) as unknown as Campaign['sessions'],
     characters: normalizedCharacters,
-    quests: asArray(raw.quests, []).filter(isRecord) as unknown as Campaign['quests'],
+    quests: asArray<unknown>(raw.quests, [])
+      .filter(isRecord)
+      .map((q, qIdx) => {
+        const rawTitle = asString(q.title, '');
+        const description = asString(q.description, '');
+        const progress = asString(q.progress, '');
+        const statusRaw = q.status;
+        const status: 'active' | 'completed' | 'failed' =
+          statusRaw === 'active' || statusRaw === 'completed' || statusRaw === 'failed'
+            ? statusRaw
+            : 'active';
+        const questObj = {
+          id: asString(q.id, `q_${idx}_${qIdx}`),
+          title: rawTitle,
+          status,
+          description,
+          progress,
+        };
+        if (!rawTitle.trim() || isRawQuestId(rawTitle)) {
+          questObj.title = getReadableQuestTitle(questObj);
+        }
+        return questObj;
+      }),
     turns,
     memories: asArray(raw.memories, []).filter(isRecord) as unknown as Campaign['memories'],
     factions,
@@ -751,6 +805,21 @@ export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; mi
     lastGmPacket: isRecord(raw.lastGmPacket)
       ? (raw.lastGmPacket as unknown as Campaign['lastGmPacket'])
       : undefined,
+    divergence:
+      typeof raw.divergence === 'number' && Number.isFinite(raw.divergence)
+        ? Math.min(100, Math.max(0, Math.round(raw.divergence)))
+        : 5,
+    activeBookmarkId:
+      typeof raw.activeBookmarkId === 'string' && raw.activeBookmarkId.trim()
+        ? raw.activeBookmarkId.trim()
+        : undefined,
+    freeTimelineMode: typeof raw.freeTimelineMode === 'boolean' ? raw.freeTimelineMode : false,
+    timelineEvents: Array.isArray(raw.timelineEvents)
+      ? sanitizeTimelineEvents(raw.timelineEvents)
+      : undefined,
+    discoveredCodexIds: Array.isArray(raw.discoveredCodexIds)
+      ? raw.discoveredCodexIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [],
     characterTemplates: Array.isArray(raw.characterTemplates)
       ? (raw.characterTemplates.filter(isRecord) as unknown as Campaign['characterTemplates'])
       : undefined,
@@ -810,13 +879,17 @@ function migrateReadingSettings(raw: unknown): { reading: ReadingSettings; migra
     widthRaw === 'narrow' || widthRaw === 'medium' || widthRaw === 'wide'
       ? widthRaw
       : defaults.columnWidth;
-  const romanceRaw = raw.romanceLevel;
-  const romanceLevel: ReadingSettings['romanceLevel'] =
-    romanceRaw === 'off' || romanceRaw === 'medium' || romanceRaw === 'on'
-      ? romanceRaw
+  const modeRaw = raw.romanceScenesMode ?? raw.romanceLevel;
+  const romanceScenesMode: ReadingSettings['romanceLevel'] =
+    modeRaw === 'off' || modeRaw === 'medium' || modeRaw === 'on'
+      ? modeRaw
       : defaults.romanceLevel;
+  const romanceLevel = romanceScenesMode;
 
-  const migrated = typeof raw.romanceLevel !== 'string' || typeof raw.columnWidth !== 'string';
+  const migrated =
+    typeof raw.romanceLevel !== 'string' ||
+    typeof raw.romanceScenesMode !== 'string' ||
+    typeof raw.columnWidth !== 'string';
 
   return {
     migrated,
@@ -830,6 +903,7 @@ function migrateReadingSettings(raw: unknown): { reading: ReadingSettings; migra
       highlightNames: asBoolean(raw.highlightNames, defaults.highlightNames),
       suggestReplies: asBoolean(raw.suggestReplies, defaults.suggestReplies),
       romanceLevel,
+      romanceScenesMode,
     },
   };
 }
