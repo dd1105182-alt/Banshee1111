@@ -181,6 +181,7 @@ export function CharacterBuilderView({
     text: string;
     warnings?: string[];
   } | null>(null);
+  const [unlimitedStats, setUnlimitedStats] = useState(false);
 
   const applyJsonText = (text: string) => {
     const result = parseCharacterDraftFromJson(text, world, draft);
@@ -323,22 +324,31 @@ export function CharacterBuilderView({
   );
 
   const adjustStat = (key: string, delta: number, min: number, max: number) => {
+    const effectiveMax = unlimitedStats ? Math.max(999, max, world.maxStatCap ?? 0) : max;
+    const effectiveMin = unlimitedStats ? Math.min(min, 0) : min;
     const current = draft.stats[key] ?? min;
-    const next = clampNumber(current + delta, min, max);
+    const next = clampNumber(current + delta, effectiveMin, effectiveMax);
     if (next === current) return;
     setDraft((prev) => ({ ...prev, stats: { ...prev.stats, [key]: next } }));
   };
 
   const setStatValue = (key: string, value: number, min: number, max: number) => {
-    const next = clampNumber(Math.round(Number.isFinite(value) ? value : min), min, max);
+    const effectiveMax = unlimitedStats ? Math.max(999, max, world.maxStatCap ?? 0) : max;
+    const effectiveMin = unlimitedStats ? Math.min(min, 0) : min;
+    const next = clampNumber(
+      Math.round(Number.isFinite(value) ? value : effectiveMin),
+      effectiveMin,
+      effectiveMax,
+    );
     setDraft((prev) => ({ ...prev, stats: { ...prev.stats, [key]: next } }));
   };
 
   const adjustSkill = (key: string, delta: number) => {
     const current = draft.skills[key] ?? 0;
     const next = current + delta;
-    if (next < 0 || next > 5) return;
-    if (delta > 0 && skillsRemaining <= 0) return;
+    const skillCap = unlimitedStats ? Math.max(999, world.maxStatCap ?? 0) : 5;
+    if (next < 0 || next > skillCap) return;
+    if (!unlimitedStats && delta > 0 && skillsRemaining <= 0) return;
     setDraft((prev) => ({ ...prev, skills: { ...prev.skills, [key]: next } }));
   };
 
@@ -1038,21 +1048,40 @@ export function CharacterBuilderView({
 
         {step === 3 && (
           <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
               <p className="text-sm text-secondary">
                 Прямой ввод или кнопки +/− для каждой характеристики (с учётом границ и рангов мастерства мира).
               </p>
-              <p className="text-xs font-mono-data text-primary">
-                Рекомендованный остаток очков:{' '}
-                <span className={statsRemaining >= 0 ? 'text-accent font-semibold' : 'text-warning font-semibold'}>
-                  {statsRemaining}
-                </span>
-              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-xs text-primary cursor-pointer px-2.5 py-1 rounded-lg border border-hairline bg-elevated">
+                  <input
+                    type="checkbox"
+                    checked={unlimitedStats}
+                    onChange={(e) => setUnlimitedStats(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  Без лимита при создании
+                </label>
+                <p className="text-xs font-mono-data text-primary">
+                  {unlimitedStats ? (
+                    <span className="text-accent font-semibold">Свободный ввод (до {Math.max(999, world.maxStatCap ?? 0)})</span>
+                  ) : (
+                    <>
+                      Рекомендованный остаток очков:{' '}
+                      <span className={statsRemaining >= 0 ? 'text-accent font-semibold' : 'text-warning font-semibold'}>
+                        {statsRemaining}
+                      </span>
+                    </>
+                  )}
+                </p>
+              </div>
             </div>
             <div className="divide-y divide-[var(--border-hairline)]">
               {creationSchema.stats.map((stat) => {
                 const value = draft.stats[stat.key] ?? stat.defaultValue;
                 const mastery = getStatMasteryInfo(stat.name, value, creationSchema.statTiers);
+                const effectiveMax = unlimitedStats ? Math.max(999, stat.max, world.maxStatCap ?? 0) : stat.max;
+                const effectiveMin = unlimitedStats ? Math.min(stat.min, 0) : stat.min;
                 return (
                   <div key={stat.key} className="py-4 space-y-2">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1063,7 +1092,7 @@ export function CharacterBuilderView({
                             {mastery.tier.label}
                           </span>
                           <span className="text-[10px] text-muted font-mono-data">
-                            [{stat.min}..{stat.max}]
+                            [{effectiveMin}..{effectiveMax}]
                           </span>
                         </div>
                         <p className="text-xs text-secondary mt-0.5">{stat.description}</p>
@@ -1080,14 +1109,14 @@ export function CharacterBuilderView({
                         </button>
                         <input
                           type="number"
-                          min={stat.min}
-                          max={stat.max}
+                          min={effectiveMin}
+                          max={effectiveMax}
                           value={value}
                           onChange={(e) =>
                             setStatValue(stat.key, Number(e.target.value), stat.min, stat.max)
                           }
                           aria-label={`Значение ${stat.name}`}
-                          className="w-16 h-8 text-center rounded-lg border border-hairline bg-elevated font-mono-data text-sm font-semibold text-primary focus:outline-none focus:border-[var(--accent)]"
+                          className="w-20 h-8 text-center rounded-lg border border-hairline bg-elevated font-mono-data text-sm font-semibold text-primary focus:outline-none focus:border-[var(--accent)]"
                         />
                         <button
                           type="button"
@@ -1121,16 +1150,38 @@ export function CharacterBuilderView({
 
         {step === 4 && (
           <div className="space-y-5">
-            <div className="flex items-center justify-between border-b border-hairline pb-4">
-              <p className="text-sm text-secondary">Отметьте профильные навыки героя (макс. 5 на навык).</p>
-              <p className="text-sm font-mono-data text-primary">
-                Осталось очков: <span className="text-accent font-semibold">{skillsRemaining}</span>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
+              <p className="text-sm text-secondary">
+                {unlimitedStats
+                  ? 'Свободный режим: навыки можно задавать без ограничения бюджета.'
+                  : 'Отметьте профильные навыки героя (макс. 5 на навык).'}
               </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-xs text-primary cursor-pointer px-2.5 py-1 rounded-lg border border-hairline bg-elevated">
+                  <input
+                    type="checkbox"
+                    checked={unlimitedStats}
+                    onChange={(e) => setUnlimitedStats(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  Без лимита при создании
+                </label>
+                <p className="text-sm font-mono-data text-primary">
+                  {unlimitedStats ? (
+                    <span className="text-accent font-semibold">Без лимита очков</span>
+                  ) : (
+                    <>
+                      Осталось очков: <span className="text-accent font-semibold">{skillsRemaining}</span>
+                    </>
+                  )}
+                </p>
+              </div>
             </div>
             <div className="divide-y divide-[var(--border-hairline)]">
               {world.skills.map((skill) => {
                 const value = draft.skills[skill.key] ?? 0;
                 const parentStat = world.stats.find((s) => s.key === skill.statKey)?.name ?? skill.statKey;
+                const skillCap = unlimitedStats ? Math.max(999, world.maxStatCap ?? 0) : 5;
                 return (
                   <div key={skill.key} className="py-4 flex items-center justify-between gap-4">
                     <div>
@@ -1148,9 +1199,31 @@ export function CharacterBuilderView({
                       >
                         −
                       </button>
-                      <span className="w-8 text-center font-mono-data text-base font-semibold text-primary">
-                        {value}
-                      </span>
+                      {unlimitedStats ? (
+                        <input
+                          type="number"
+                          min={0}
+                          max={skillCap}
+                          value={value}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            const nextVal = Math.min(
+                              skillCap,
+                              Math.max(0, Math.round(Number.isFinite(parsed) ? parsed : 0)),
+                            );
+                            setDraft((prev) => ({
+                              ...prev,
+                              skills: { ...prev.skills, [skill.key]: nextVal },
+                            }));
+                          }}
+                          aria-label={`Навык ${skill.name}`}
+                          className="w-16 h-8 text-center rounded-lg border border-hairline bg-elevated font-mono-data text-sm font-semibold text-primary focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      ) : (
+                        <span className="w-8 text-center font-mono-data text-base font-semibold text-primary">
+                          {value}
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => adjustSkill(skill.key, 1)}

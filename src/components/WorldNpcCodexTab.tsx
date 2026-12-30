@@ -12,8 +12,8 @@ import type {
   ApiSettings,
   CodexCharacterEntry,
   CodexCharacterRole,
-  CodexProfileZone,
   CodexStage,
+  InventoryItem,
   NpcSpawnMode,
   WorldSchema,
   WoundSlots,
@@ -28,7 +28,6 @@ import {
   importWorldNpcFromJson,
 } from '../services/canonTimeline.ts';
 import {
-  PROFILE_ZONES,
   getEffectiveCreationSchema,
   getStatMasteryInfo,
 } from '../services/creationSchema.ts';
@@ -38,6 +37,16 @@ import {
   createEmptyWoundSlots,
   deriveWoundStageFromSlots,
 } from '../services/wounds.ts';
+import { AbilityEditorPanel } from './AbilityEditorPanel.tsx';
+import { IntimateBodyBlock } from './IntimateBodyBlock.tsx';
+import { JsonExamplesMenu } from './JsonExamplesMenu.tsx';
+import { NpcInventoryEditor } from './NpcInventoryEditor.tsx';
+import { NpcMilestonesEditor } from './NpcMilestonesEditor.tsx';
+import {
+  sanitizeAbilityList,
+  techniqueToAbilityEntry,
+} from '../services/abilitiesAndBlueprint.ts';
+import { sanitizeInventoryList } from '../services/inventoryItems.ts';
 
 interface WorldNpcCodexTabProps {
   world: WorldSchema;
@@ -242,37 +251,6 @@ export function WorldNpcCodexTab({
     }
   };
 
-  const handlePrefillZones = () => {
-    if (!selected) return;
-    const existing = selected.profileZones ?? [];
-    const existingIds = new Set(existing.map((z) => z.id));
-    const additions: CodexProfileZone[] = PROFILE_ZONES.filter((z) => !existingIds.has(z.id)).map(
-      (z) => ({
-        id: z.id,
-        label: z.label,
-        value: '',
-        isSecret: false,
-      }),
-    );
-    patchSelected({ profileZones: [...existing, ...additions] });
-  };
-
-  const handleAddZone = () => {
-    if (!selected) return;
-    const zones = selected.profileZones ?? [];
-    patchSelected({
-      profileZones: [
-        ...zones,
-        {
-          id: makeId('pz'),
-          label: `Особая зона ${zones.length + 1}`,
-          value: '',
-          isSecret: false,
-        },
-      ],
-    });
-  };
-
   const handleUpdateWoundSlot = (key: keyof WoundSlots, rawValue: number) => {
     if (!selected) return;
     const current = clampWoundSlots(selected.woundSlots ?? createEmptyWoundSlots());
@@ -338,6 +316,8 @@ export function WorldNpcCodexTab({
               }}
             />
           </label>
+
+          <JsonExamplesMenu world={world} defaultPreviewKind="npc" onNotice={onNotice} compact />
         </div>
       </div>
 
@@ -654,6 +634,22 @@ export function WorldNpcCodexTab({
                 </label>
 
                 <label className="space-y-1">
+                  <span className="text-muted">Год рождения (для авто-возраста)</span>
+                  <input
+                    type="number"
+                    value={selected.birthYear ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      patchSelected({
+                        birthYear: raw === '' ? undefined : Math.round(Number(raw)),
+                      });
+                    }}
+                    placeholder={`Напр. ${(world.startingYear ?? 1) - (selected.ageAtStart ?? 20)}`}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-elevated border border-hairline text-primary font-mono-data"
+                  />
+                </label>
+
+                <label className="space-y-1">
                   <span className="text-muted">Вид / раса</span>
                   <input
                     type="text"
@@ -817,42 +813,78 @@ export function WorldNpcCodexTab({
                 </label>
               </div>
 
-              {/* World-schema stats with mastery tiers */}
+              {/* World-schema stats with mastery tiers (unlocked NPC cap) */}
               <div className="p-3 rounded-xl bg-elevated border border-hairline space-y-2.5">
-                <p className="font-semibold text-primary">
-                  Характеристики по схеме мира (тиры мастерства)
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-primary">
+                    Характеристики по схеме мира (тиры мастерства)
+                  </p>
+                  <span className="text-[10px] text-muted">
+                    Для NPC и боссов порог расширен (до{' '}
+                    {Math.max(
+                      999,
+                      ...schema.stats.map((s) => s.max),
+                      ...(schema.statTiers ?? []).map((t) => t.max),
+                      world.maxStatCap ?? 0,
+                    )}
+                    )
+                  </span>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {schema.stats.map((stat) => {
+                    const npcStatCap = Math.max(
+                      999,
+                      stat.max,
+                      ...(schema.statTiers ?? []).map((t) => t.max),
+                      world.maxStatCap ?? 0,
+                    );
+                    const minBound = Math.min(stat.min, 0);
                     const value = selected.stats?.[stat.key] ?? stat.defaultValue;
                     const mastery = getStatMasteryInfo(stat.name, value, schema.statTiers);
                     return (
                       <div
                         key={stat.key}
-                        className="p-2 rounded-lg bg-surface border border-hairline space-y-1"
+                        className="p-2 rounded-lg bg-surface border border-hairline space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-primary truncate">{stat.name}</span>
                           <input
                             type="number"
-                            min={stat.min}
-                            max={stat.max}
+                            min={minBound}
+                            max={npcStatCap}
                             value={value}
                             onChange={(e) => {
+                              const parsed = Number(e.target.value);
                               const nextVal = Math.min(
-                                stat.max,
-                                Math.max(stat.min, Math.round(Number(e.target.value) || 0)),
+                                npcStatCap,
+                                Math.max(minBound, Math.round(Number.isFinite(parsed) ? parsed : 0)),
                               );
                               patchSelected({
                                 stats: { ...(selected.stats ?? {}), [stat.key]: nextVal },
                               });
                             }}
-                            className="w-16 px-2 py-0.5 text-right rounded bg-elevated border border-hairline text-primary"
+                            className="w-20 px-2 py-0.5 text-right rounded bg-elevated border border-hairline text-primary font-mono-data"
                           />
                         </div>
+                        <input
+                          type="range"
+                          min={minBound}
+                          max={Math.max(stat.max, 100, value)}
+                          value={value}
+                          onChange={(e) => {
+                            const nextVal = Math.min(
+                              npcStatCap,
+                              Math.max(minBound, Math.round(Number(e.target.value) || 0)),
+                            );
+                            patchSelected({
+                              stats: { ...(selected.stats ?? {}), [stat.key]: nextVal },
+                            });
+                          }}
+                          className="w-full accent-[var(--accent)] h-1"
+                        />
                         <p className="text-[10px] text-accent">
                           {mastery.tier.label}
-                          <span className="text-muted"> · {stat.min}–{stat.max}</span>
+                          <span className="text-muted"> · база {stat.min}–{stat.max}, лимит NPC {npcStatCap}</span>
                         </p>
                       </div>
                     );
@@ -860,12 +892,18 @@ export function WorldNpcCodexTab({
                 </div>
               </div>
 
-              {/* Skills */}
+              {/* Skills (unlocked NPC cap) */}
               {schema.skills.length > 0 && (
                 <div className="p-3 rounded-xl bg-elevated border border-hairline space-y-2.5">
-                  <p className="font-semibold text-primary">Навыки мира</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-semibold text-primary">Навыки мира</p>
+                    <span className="text-[10px] text-muted">
+                      До {Math.max(999, world.maxStatCap ?? 0)}
+                    </span>
+                  </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {schema.skills.map((sk) => {
+                      const npcSkillCap = Math.max(999, world.maxStatCap ?? 0);
                       const val = selected.skills?.[sk.key] ?? 0;
                       return (
                         <label
@@ -876,18 +914,19 @@ export function WorldNpcCodexTab({
                           <input
                             type="number"
                             min={0}
-                            max={10}
+                            max={npcSkillCap}
                             value={val}
                             onChange={(e) => {
+                              const parsed = Number(e.target.value);
                               const nextVal = Math.min(
-                                10,
-                                Math.max(0, Math.round(Number(e.target.value) || 0)),
+                                npcSkillCap,
+                                Math.max(0, Math.round(Number.isFinite(parsed) ? parsed : 0)),
                               );
                               patchSelected({
                                 skills: { ...(selected.skills ?? {}), [sk.key]: nextVal },
                               });
                             }}
-                            className="w-12 px-1.5 py-0.5 text-right rounded bg-elevated border border-hairline text-primary"
+                            className="w-16 px-1.5 py-0.5 text-right rounded bg-elevated border border-hairline text-primary font-mono-data"
                           />
                         </label>
                       );
@@ -896,34 +935,51 @@ export function WorldNpcCodexTab({
                 </div>
               )}
 
-              {/* Techniques & Items */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="space-y-1">
-                  <span className="text-muted">Техники / умения (через запятую)</span>
-                  <CommaListInput
-                    itemKey={`${selected.id}:techniques`}
-                    values={selected.techniques ?? []}
-                    placeholder="Лунный разрез, Печать тишины…"
-                    onCommit={(techniques) =>
-                      patchSelected({
-                        techniques: techniques.length > 0 ? techniques : undefined,
-                      })
-                    }
-                  />
-                </label>
+              {/* Structured Abilities & Techniques */}
+              <AbilityEditorPanel
+                title="Способности и техники NPC"
+                compact
+                entries={
+                  selected.abilities && selected.abilities.length > 0
+                    ? selected.abilities
+                    : sanitizeAbilityList(selected.techniques ?? [])
+                }
+                catalog={(world.techniques ?? []).map((t, i) => techniqueToAbilityEntry(t, i))}
+                resources={world.resources}
+                stats={schema.stats}
+                exportSlug={selected.name}
+                onNotice={onNotice}
+                onChange={(nextAbilities) =>
+                  patchSelected({
+                    abilities: nextAbilities.length > 0 ? nextAbilities : undefined,
+                    techniques:
+                      nextAbilities.length > 0
+                        ? nextAbilities.map((ab) => ab.name)
+                        : undefined,
+                  })
+                }
+              />
 
-                <label className="space-y-1">
-                  <span className="text-muted">Предметы (через запятую)</span>
-                  <CommaListInput
-                    itemKey={`${selected.id}:items`}
-                    values={selected.items ?? []}
-                    placeholder="Катана, Амулет рода, Свиток…"
-                    onCommit={(items) =>
-                      patchSelected({ items: items.length > 0 ? items : undefined })
-                    }
-                  />
-                </label>
-              </div>
+              {/* Structured Inventory */}
+              <NpcInventoryEditor
+                items={
+                  selected.inventory && selected.inventory.length > 0
+                    ? selected.inventory
+                    : sanitizeInventoryList(selected.items ?? [])
+                }
+                stats={schema.stats}
+                exportSlug={selected.name}
+                onNotice={onNotice}
+                onChange={(nextInventory: InventoryItem[]) =>
+                  patchSelected({
+                    inventory: nextInventory.length > 0 ? nextInventory : undefined,
+                    items:
+                      nextInventory.length > 0
+                        ? nextInventory.map((it) => it.name)
+                        : undefined,
+                  })
+                }
+              />
 
               {/* Health / Wound slots */}
               <div className="p-3 rounded-xl bg-elevated border border-hairline space-y-2.5">
@@ -972,101 +1028,68 @@ export function WorldNpcCodexTab({
                 </div>
               </div>
 
-              {/* PROFILE_ZONES */}
-              <div className="p-3 rounded-xl bg-elevated border border-hairline space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-primary">
-                    Внешние зоны и детали (PROFILE_ZONES)
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handlePrefillZones}
-                      className="px-2 py-1 rounded bg-surface border border-hairline text-[11px] text-secondary hover:text-primary"
-                    >
-                      Из шаблона
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleAddZone}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-surface border border-hairline text-[11px] text-primary hover:bg-theme-hover"
-                    >
-                      <Plus className="w-3 h-3" />
-                      Зона
-                    </button>
-                  </div>
-                </div>
-
-                {(selected.profileZones ?? []).length === 0 ? (
-                  <p className="text-[11px] text-muted">
-                    Зоны не заданы. Можно заполнить по шаблону PROFILE_ZONES или добавить вручную.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {(selected.profileZones ?? []).map((zone) => (
-                      <div
-                        key={zone.id}
-                        className="p-2 rounded-lg bg-surface border border-hairline flex flex-wrap items-center gap-2"
-                      >
-                        <input
-                          type="text"
-                          value={zone.label}
-                          onChange={(e) =>
-                            patchSelected({
-                              profileZones: (selected.profileZones ?? []).map((z) =>
-                                z.id === zone.id ? { ...z, label: e.target.value } : z,
-                              ),
-                            })
+              {/* Shared intimate life & body measurements block */}
+              <div className="p-3 rounded-xl bg-elevated border border-hairline">
+                <IntimateBodyBlock
+                  gender={selected.gender}
+                  value={{
+                    isVirgin: selected.isVirgin,
+                    partnersCount: selected.partnersCount,
+                    sexualHistoryNote: selected.sexualHistoryNote,
+                    sexualHistorySecret: selected.sexualHistorySecret,
+                    bodyMeasurements:
+                      selected.bodyMeasurements ??
+                      (selected.profileZones && selected.profileZones.length > 0
+                        ? {
+                            isSecret: selected.isSecret === true,
+                            zones: selected.profileZones.map((z) => ({
+                              id: z.id,
+                              label: z.label,
+                              value: z.value,
+                              isSecret: z.isSecret === true,
+                            })),
                           }
-                          placeholder="Название зоны"
-                          className="w-36 px-2 py-1 rounded bg-elevated border border-hairline text-primary"
-                        />
-                        <input
-                          type="text"
-                          value={zone.value}
-                          onChange={(e) =>
-                            patchSelected({
-                              profileZones: (selected.profileZones ?? []).map((z) =>
-                                z.id === zone.id ? { ...z, value: e.target.value } : z,
-                              ),
-                            })
+                        : undefined),
+                  }}
+                  onChange={(patch) => {
+                    const nextBm =
+                      'bodyMeasurements' in patch
+                        ? patch.bodyMeasurements
+                        : selected.bodyMeasurements;
+                    patchSelected({
+                      ...patch,
+                      ...('bodyMeasurements' in patch
+                        ? {
+                            profileZones:
+                              nextBm?.zones && nextBm.zones.length > 0
+                                ? nextBm.zones.map((z) => ({
+                                    id: z.id,
+                                    label: z.label,
+                                    value: z.value,
+                                    isSecret: z.isSecret === true,
+                                  }))
+                                : undefined,
                           }
-                          placeholder="Описание"
-                          className="flex-1 min-w-[140px] px-2 py-1 rounded bg-elevated border border-hairline text-primary"
-                        />
-                        <label className="inline-flex items-center gap-1 text-[11px] text-secondary cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(zone.isSecret)}
-                            onChange={(e) =>
-                              patchSelected({
-                                profileZones: (selected.profileZones ?? []).map((z) =>
-                                  z.id === zone.id ? { ...z, isSecret: e.target.checked } : z,
-                                ),
-                              })
-                            }
-                          />
-                          Секрет
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            patchSelected({
-                              profileZones: (selected.profileZones ?? []).filter(
-                                (z) => z.id !== zone.id,
-                              ),
-                            })
-                          }
-                          className="p-1 text-muted hover:text-danger"
-                          aria-label="Удалить зону"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                        : {}),
+                    });
+                  }}
+                />
               </div>
+
+              {/* Canon Milestones (time evolution) */}
+              <NpcMilestonesEditor
+                milestones={selected.npcMilestones ?? []}
+                months={world.months ?? []}
+                startingYear={world.startingYear ?? 1}
+                stats={schema.stats}
+                resources={world.resources}
+                onNotice={onNotice}
+                onChange={(nextMilestones) =>
+                  patchSelected({
+                    npcMilestones: nextMilestones.length > 0 ? nextMilestones : undefined,
+                  })
+                }
+              />
 
               {/* Relations */}
               <div className="p-3 rounded-xl bg-elevated border border-hairline space-y-2.5">

@@ -44,6 +44,14 @@ import {
 } from './WorldEditorSections.tsx';
 import { WORLD_PRESETS } from '../services/worldPresets.ts';
 import { WorldNpcCodexTab } from './WorldNpcCodexTab.tsx';
+import { WorldCalendarTab } from './WorldCalendarTab.tsx';
+import { AbilityEditorPanel } from './AbilityEditorPanel.tsx';
+import { JsonExamplesMenu } from './JsonExamplesMenu.tsx';
+import {
+  abilityEntryToTechnique,
+  buildCharacterBlueprint,
+  techniqueToAbilityEntry,
+} from '../services/abilitiesAndBlueprint.ts';
 
 const WORLD_RULE_SHORT_DESC: Record<keyof CampaignModules['worldRuleToggles'], string> = {
   antiMetagame: 'Убирает всезнание NPC/фракций и не раскрывает имена незнакомцев раньше времени.',
@@ -64,7 +72,7 @@ interface WorldEditorModalProps {
   onNotice?: (msg: string) => void;
 }
 
-type EditorTab = 'base' | 'power' | 'factions' | 'economy' | 'canon' | 'npcs' | 'locations' | 'style';
+type EditorTab = 'base' | 'power' | 'factions' | 'economy' | 'canon' | 'npcs' | 'calendar' | 'locations' | 'style';
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -296,7 +304,8 @@ export function WorldEditorModal({
               Сохраняется локально и сразу доступен в 9-шаговом конструкторе героя.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <JsonExamplesMenu world={world} defaultPreviewKind="world" onNotice={onNotice} compact />
             <button
               type="button"
               onClick={() => setImportOpen((o) => !o)}
@@ -373,6 +382,10 @@ export function WorldEditorModal({
               { id: 'economy', label: `Экономика и клятвы (${(world.vows ?? []).length})` },
               { id: 'canon', label: `Канон и события (${(world.worldExtensions ?? []).length})` },
               { id: 'npcs', label: `NPC мира (${(world.codexCharacters ?? []).length})` },
+              {
+                id: 'calendar',
+                label: `Календарь (${(world.calendarEvents ?? []).filter((e) => e.status === 'scheduled').length})`,
+              },
               { id: 'locations', label: `Локации и связи (${locations.length})` },
               { id: 'style', label: 'Стиль и JSON' },
             ] as { id: EditorTab; label: string }[]
@@ -1387,74 +1400,31 @@ export function WorldEditorModal({
                 world={world}
                 onChange={(powerSystem) => setWorld((prev) => ({ ...prev, powerSystem }))}
               />
-              <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm font-medium text-primary">Стартовые умения ({techniques.length})</p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setWorld((prev) => ({
-                        ...prev,
-                        techniques: [
-                          ...prev.techniques,
-                          {
-                            id: makeId('tech'),
-                            name: 'Новое умение',
-                            category: 'Навык',
-                            cost: '1 фокус',
-                            description: '',
-                          },
-                        ],
-                      }))
-                    }
-                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-accent"
-                  >
-                    <Plus className="w-3 h-3" /> Умение
-                  </button>
-                </div>
-                {techniques.map((t) => (
-                  <div key={t.id} className="p-3 rounded-lg bg-elevated border border-hairline space-y-2">
-                    <div className="flex gap-2 items-center">
-                      <input
-                        value={t.name}
-                        onChange={(e) => updateTechnique(t.id, { name: e.target.value })}
-                        placeholder="Название"
-                        className="flex-1 px-2.5 py-1 rounded bg-surface border border-hairline text-primary"
-                      />
-                      <input
-                        value={t.category}
-                        onChange={(e) => updateTechnique(t.id, { category: e.target.value })}
-                        placeholder="Категория"
-                        className="w-28 px-2.5 py-1 rounded bg-surface border border-hairline text-primary"
-                      />
-                      <input
-                        value={t.cost}
-                        onChange={(e) => updateTechnique(t.id, { cost: e.target.value })}
-                        placeholder="Цена"
-                        className="w-24 px-2.5 py-1 rounded bg-surface border border-hairline text-primary"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setWorld((prev) => ({
-                            ...prev,
-                            techniques: prev.techniques.filter((item) => item.id !== t.id),
-                          }))
-                        }
-                        className="text-muted hover:text-danger p-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <input
-                      value={t.description}
-                      onChange={(e) => updateTechnique(t.id, { description: e.target.value })}
-                      placeholder="Описание эффекта"
-                      className="w-full px-2.5 py-1 rounded bg-surface border border-hairline text-primary"
-                    />
-                  </div>
-                ))}
-              </div>
+              <AbilityEditorPanel
+                title="Каталог способностей мира (abilityCatalog)"
+                entries={techniques.map((t, i) => techniqueToAbilityEntry(t, i))}
+                resources={resources}
+                stats={world.stats}
+                exportSlug={world.title}
+                onNotice={onNotice}
+                onChange={(nextEntries) =>
+                  setWorld((prev) => {
+                    const nextTechniques = nextEntries.map(abilityEntryToTechnique);
+                    const { blueprint } = buildCharacterBlueprint(
+                      { ...prev, techniques: nextTechniques },
+                      prev.characterBlueprint,
+                    );
+                    return {
+                      ...prev,
+                      techniques: nextTechniques,
+                      characterBlueprint: {
+                        ...blueprint,
+                        abilityCatalog: nextEntries,
+                      },
+                    };
+                  })
+                }
+              />
 
               <div className="p-4 rounded-xl bg-surface border border-hairline space-y-3">
                 <div className="flex items-center justify-between">
@@ -1539,6 +1509,16 @@ export function WorldEditorModal({
             <WorldNpcCodexTab
               world={world}
               apiSettings={apiSettings}
+              onChange={(next) => setWorld(next)}
+              onNotice={onNotice}
+            />
+          )}
+
+          {tab === 'calendar' && (
+            <WorldCalendarTab
+              world={world}
+              monthsText={monthsText}
+              onChangeMonthsText={setMonthsText}
               onChange={(next) => setWorld(next)}
               onNotice={onNotice}
             />

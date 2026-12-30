@@ -133,6 +133,22 @@ export interface EquipmentItem {
   gmReview?: GmBalanceReview;
 }
 
+export type ItemRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'mythic' | 'cursed';
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  slot: EquipmentSlotKey;
+  itemCategory?: ItemCategory;
+  quantity: number;
+  rarity?: string;
+  description: string;
+  modifier?: string;
+  statBonuses?: Record<string, number>;
+  tags?: string[];
+  isSecret?: boolean;
+}
+
 export interface WorldStatDef {
   key: string;
   name: string;
@@ -162,6 +178,68 @@ export interface WorldResourceDef {
 export type AbilityCooldownType = 'none' | 'combat' | 'scene' | 'day' | 'turns';
 export type TechniqueType = 'attack' | 'defense' | 'support' | 'passive' | 'aoe';
 
+export type AbilityKind = 'active' | 'passive' | 'technique' | 'domain' | 'vow';
+
+export interface AbilityResourceCost {
+  resource: string;
+  amount: number;
+  mode: 'onActivate' | 'perTurn';
+}
+
+export interface AbilityActivation {
+  trigger?: string;
+  range?: string;
+  cooldown?: string;
+  checkStat?: string;
+}
+
+export interface AbilityEntry {
+  id: string;
+  name: string;
+  kind: AbilityKind;
+  tier?: string;
+  school?: string;
+  resourceCost?: AbilityResourceCost;
+  activation?: AbilityActivation;
+  effectSummary: string;
+  drawbacks?: string;
+  isSecret?: boolean;
+  cooldownRemaining?: number;
+}
+
+export interface AbilityUpdate {
+  targetName?: string;
+  abilityId?: string;
+  abilityName?: string;
+  resourceSpend?: number;
+  cooldownRemaining?: number;
+  newTier?: string;
+  awakened?: boolean;
+  sideEffect?: string;
+  reason?: string;
+}
+
+export interface CharacterFieldVisibility {
+  visibleFields: string[];
+  secretFields: string[];
+  respectIsSecret: boolean;
+}
+
+export interface CharacterBlueprint {
+  creationSchema: WorldCreationSchema;
+  starterSheet?: Partial<CharacterProfile>;
+  abilityCatalog: AbilityEntry[];
+  fieldVisibility: CharacterFieldVisibility;
+}
+
+export interface WorldExportPayload {
+  schemaVersion: number;
+  kind: 'banshee_world_schema';
+  exportedAt: string;
+  world: WorldSchema;
+  characterBlueprint: CharacterBlueprint;
+}
+
 export interface WorldTechniqueDef {
   id: string;
   name: string;
@@ -187,6 +265,14 @@ export interface WorldTechniqueDef {
   tags?: string[];
   damageModifier?: string;
   gmReview?: GmBalanceReview;
+  kind?: AbilityKind;
+  tier?: string;
+  school?: string;
+  resourceCost?: AbilityResourceCost;
+  activation?: AbilityActivation;
+  effectSummary?: string;
+  drawbacks?: string;
+  isSecret?: boolean;
 }
 
 export interface WorldParamGroup {
@@ -342,6 +428,10 @@ export interface CodexCharacterEntry {
   species?: string;
   statusAtStart: string;
   ageAtStart?: number;
+  birthYear?: number;
+  birthMonthIndex?: number;
+  birthDay?: number;
+  npcMilestones?: NpcMilestone[];
   defaultLocation?: string;
   appearance?: string;
   personality?: string;
@@ -354,7 +444,14 @@ export interface CodexCharacterEntry {
   stats?: Record<string, number>;
   skills?: Record<string, number>;
   techniques?: string[];
+  abilities?: AbilityEntry[];
   items?: string[];
+  inventory?: InventoryItem[];
+  isVirgin?: boolean;
+  partnersCount?: number;
+  sexualHistoryNote?: string;
+  sexualHistorySecret?: boolean;
+  bodyMeasurements?: BodyMeasurements;
   woundStatus?: WoundStage;
   woundSlots?: WoundSlots;
   relations?: { targetName: string; facets: string[]; note?: string; isSecret?: boolean }[];
@@ -419,10 +516,52 @@ export interface TimelineEvent {
 
 export type CharacterSheetTab = 'who' | 'family' | 'form' | 'items' | 'abilities' | 'life';
 
+export type EvolutionSource = 'canon_milestone' | 'time_skip' | 'ai_recap';
+
+export interface NpcMilestoneInventoryDelta {
+  add?: InventoryItem[];
+  removeNames?: string[];
+}
+
+export interface NpcMilestone {
+  id: string;
+  title: string;
+  triggerYear?: number;
+  triggerMonthIndex?: number;
+  triggerDay?: number;
+  dateOrder?: number;
+  canonWeight: number; // 0..1
+  stage?: CodexStage;
+  newTitle?: string;
+  newStatus?: string;
+  addAbilities?: AbilityEntry[];
+  removeAbilityNames?: string[];
+  inventoryDelta?: NpcMilestoneInventoryDelta;
+  statDeltas?: Record<string, number>;
+  note?: string;
+  isSecret?: boolean;
+}
+
+export interface CharacterEvolutionRevertSnapshot {
+  title?: string;
+  notes?: string;
+  age?: number;
+  techniques?: WorldTechniqueDef[];
+  inventory?: EquipmentItem[];
+  stats?: Record<string, number>;
+  appliedMilestoneIds?: string[];
+}
+
 export interface CharacterChronologyEntry {
   id: string;
   dateLabel: string;
   note: string;
+  source?: string;
+  evolutionSource?: EvolutionSource;
+  milestoneId?: string;
+  reason?: string;
+  revertSnapshot?: CharacterEvolutionRevertSnapshot;
+  reverted?: boolean;
 }
 
 export interface MediaAttachment {
@@ -451,6 +590,7 @@ export interface WorldSchema {
   worldParams: WorldParamGroup[];
   stats: WorldStatDef[];
   statPointsBudget: number;
+  maxStatCap?: number;
   skills: WorldSkillDef[];
   skillPointsBudget: number;
   equipmentOptions: Record<EquipmentSlotKey, EquipmentItem[]>;
@@ -474,6 +614,7 @@ export interface WorldSchema {
   startingYear?: number;
   startingDay?: number;
   startingHour?: number;
+  startingMinute?: number;
   startingWeather?: string;
   startingLocations?: WorldLocation[];
   startingFactions?: FactionState[];
@@ -484,6 +625,8 @@ export interface WorldSchema {
   loreEntries?: WorldLoreEntry[];
   startBookmarks?: WorldStartBookmark[];
   timelineEvents?: TimelineEvent[];
+  calendarEvents?: WorldCalendarEvent[];
+  characterBlueprint?: CharacterBlueprint;
   updatedAt?: string;
 }
 
@@ -675,6 +818,12 @@ export interface CharacterProfile {
   importance?: CharacterImportance;
   gender?: string;
   birthDate?: string;
+  birthYear?: number;
+  birthMonthIndex?: number;
+  birthDay?: number;
+  age?: number;
+  ageAtStart?: number;
+  startYear?: number;
   species?: string;
   subspecies?: string;
   count?: number;
@@ -712,6 +861,8 @@ export interface CharacterProfile {
   attachments?: MediaAttachment[];
   romanceState?: NpcRomanceState;
   codexId?: string;
+  npcMilestones?: NpcMilestone[];
+  appliedMilestoneIds?: string[];
   chronology?: CharacterChronologyEntry[];
 }
 
@@ -883,6 +1034,77 @@ export interface FactionState {
   playerReputation?: number; // -100..100 independent of individual NPC trust
 }
 
+export type RecurrenceType = 'once' | 'weekly' | 'monthly' | 'yearly' | 'custom';
+export type CalendarEventRecurrence = RecurrenceType | 'none' | 'daily';
+export type CalendarEventSource = 'world' | 'manual' | 'ai';
+
+export interface CalendarDate {
+  day: number;
+  monthIndex: number;
+  year: number;
+  hour: number;
+  minute: number;
+}
+
+export type CalendarOutcomeTarget = 'player' | 'party' | { npcId: string };
+export type CalendarOutcomeKind =
+  | 'stat'
+  | 'title'
+  | 'ability'
+  | 'item'
+  | 'effect'
+  | 'reputation'
+  | 'custom';
+export type CalendarOutcomeOperation = 'add' | 'set' | 'remove';
+
+export interface CalendarOutcome {
+  id: string;
+  target: CalendarOutcomeTarget;
+  kind: CalendarOutcomeKind;
+  key: string;
+  operation: CalendarOutcomeOperation;
+  value: number | string | Record<string, unknown>;
+  conditionLabel?: string;
+  applied: boolean;
+  appliedAtDate?: string;
+  appliedTurn?: number;
+}
+
+export interface CharacterProgressUpdate {
+  target?: CalendarOutcomeTarget;
+  targetName?: string;
+  kind: CalendarOutcomeKind;
+  key: string;
+  operation: CalendarOutcomeOperation;
+  value: number | string | Record<string, unknown>;
+  reason?: string;
+}
+
+export interface TurnResponse {
+  narrative: string;
+  suggestions: string[];
+  wound?: WoundStage;
+  fatal?: boolean;
+  resourceDelta?: Record<string, number>;
+  newMemory?: { title: string; content: string };
+  addEffect?: { name: string; kind: 'buff' | 'debuff'; duration: string; description: string };
+  locationHint?: string;
+  offscreenNote?: string;
+  gmOperations?: unknown;
+  damageType?: string;
+  aoeAttack?: { targetNames: string[]; baseStage: WoundStage; damageType?: string };
+  pendingCounterActions?: { actorName: string; action: string }[];
+  combatEnded?: boolean;
+  diceRoll?: SmartDiceRoll | null;
+  romanceUpdates?: RomanceUpdate[];
+  abilityUpdates?: AbilityUpdate[];
+  appliedCalendarOutcomes?: string[];
+  characterProgressUpdates?: CharacterProgressUpdate[];
+  appliedFields: string[];
+  ignoredFields: string[];
+  parseError?: string;
+}
+
 export interface WorldCalendarEvent {
   id: string;
   day: number;
@@ -892,12 +1114,28 @@ export interface WorldCalendarEvent {
   minute?: number;
   title: string;
   description: string;
+  reminder?: string;
+  adaptRule?: string;
+  conditions?: string;
   factionName?: string;
   status: 'scheduled' | 'done' | 'archived';
-  recurrence?: 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+  recurrence?: CalendarEventRecurrence;
+  customPeriodDays?: number;
   checkCondition?: string;
   heroParticipates?: boolean;
+  playerInvolved?: boolean;
+  source?: CalendarEventSource;
+  canonWeight?: number;
+  arc?: string;
+  spoilerArc?: string;
+  participants?: string[];
+  archiveReason?: string;
+  triggeredTurn?: number;
+  outcomes?: CalendarOutcome[];
+  outcomeLog?: string[];
 }
+
+export type CalendarEvent = WorldCalendarEvent;
 
 export interface OffscreenEvent {
   id: string;
@@ -905,6 +1143,11 @@ export interface OffscreenEvent {
   factionName: string;
   summary: string;
   impact: string;
+  source?: EvolutionSource;
+  characterId?: string;
+  chronologyEntryId?: string;
+  milestoneId?: string;
+  reverted?: boolean;
 }
 
 export type RumorReliability = 'low' | 'medium' | 'high' | 'confirmed';
@@ -1067,6 +1310,7 @@ export interface CalendarState {
   monthIndex: number;
   day: number;
   hour: number;
+  minute?: number;
   weather: string;
   seasonNote: string;
 }

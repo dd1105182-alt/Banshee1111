@@ -7,6 +7,7 @@ import {
   type EquipmentSlotKey,
   type FactionState,
   type StatusEffect,
+  type WorldExportPayload,
   type WorldLocation,
   type WorldQuestTemplate,
   type WorldResourceDef,
@@ -27,6 +28,11 @@ import {
   sanitizeStartBookmarks,
   sanitizeTimelineEvents,
 } from './canonTimeline.ts';
+import { sanitizeCalendarEvents } from './calendarEvents.ts';
+import {
+  abilityEntryToTechnique,
+  buildCharacterBlueprint,
+} from './abilitiesAndBlueprint.ts';
 import {
   DEFAULT_ART_STYLE,
   DEFAULT_CULTURE,
@@ -282,7 +288,10 @@ function sanitizeEquipmentOptions(raw: unknown): { options: Record<EquipmentSlot
   return { options: result, migrated };
 }
 
-export function migrateWorldSchema(raw: unknown, idx = 0): { world: WorldSchema; migrated: boolean } | null {
+export function migrateWorldSchema(
+  raw: unknown,
+  idx = 0,
+): { world: WorldSchema; migrated: boolean; migrationLog?: string[] } | null {
   if (!isRecord(raw)) return null;
   const title = asString(raw.title).trim();
   if (!title) return null;
@@ -466,6 +475,10 @@ export function migrateWorldSchema(raw: unknown, idx = 0): { world: WorldSchema;
       typeof raw.startingHour === 'number'
         ? Math.min(Math.max(Math.round(raw.startingHour), 0), 23)
         : undefined,
+    startingMinute:
+      typeof raw.startingMinute === 'number'
+        ? Math.min(Math.max(Math.round(raw.startingMinute), 0), 59)
+        : undefined,
     startingWeather: typeof raw.startingWeather === 'string' ? raw.startingWeather : undefined,
     startingLocations,
     startingFactions,
@@ -502,8 +515,42 @@ export function migrateWorldSchema(raw: unknown, idx = 0): { world: WorldSchema;
   world.loreEntries = sanitizeLoreEntries(raw.loreEntries);
   world.startBookmarks = sanitizeStartBookmarks(raw.startBookmarks);
   world.timelineEvents = sanitizeTimelineEvents(raw.timelineEvents);
+  world.calendarEvents = sanitizeCalendarEvents(
+    raw.calendarEvents,
+    {
+      year: world.startingYear ?? 1,
+      monthIndex: 0,
+      day: world.startingDay ?? 1,
+      hour: world.startingHour ?? 12,
+      minute: world.startingMinute ?? 0,
+    },
+    'world',
+  );
+  const bpRes = buildCharacterBlueprint(world, raw.characterBlueprint);
+  world.characterBlueprint = bpRes.blueprint;
+  world.creationSchema = bpRes.blueprint.creationSchema;
+  world.techniques = bpRes.blueprint.abilityCatalog.map(abilityEntryToTechnique);
+  if (bpRes.migrated) migrated = true;
 
-  return { world, migrated };
+  return { world, migrated, migrationLog: bpRes.log };
+}
+
+export function buildWorldExportPayload(world: WorldSchema): WorldExportPayload {
+  const { blueprint } = buildCharacterBlueprint(world, world.characterBlueprint);
+  const syncedTechniques = blueprint.abilityCatalog.map(abilityEntryToTechnique);
+  const syncedWorld: WorldSchema = {
+    ...world,
+    creationSchema: blueprint.creationSchema,
+    techniques: syncedTechniques,
+    characterBlueprint: blueprint,
+  };
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    kind: 'banshee_world_schema',
+    exportedAt: new Date().toISOString(),
+    world: syncedWorld,
+    characterBlueprint: blueprint,
+  };
 }
 
 export function exportWorldAsJson(world: WorldSchema): void {
@@ -513,12 +560,7 @@ export function exportWorldAsJson(world: WorldSchema): void {
       .replace(/[^a-zа-яё0-9]+/gi, '-')
       .replace(/^-|-$/g, '')
       .slice(0, 40) || 'world';
-  const payload = {
-    schemaVersion: SCHEMA_VERSION,
-    kind: 'banshee_world_schema',
-    exportedAt: new Date().toISOString(),
-    world,
-  };
+  const payload = buildWorldExportPayload(world);
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -531,19 +573,28 @@ export function exportWorldAsJson(world: WorldSchema): void {
 export function parseImportedWorldJson(text: string): {
   world?: WorldSchema;
   migrated?: boolean;
+  migrationLog?: string[];
   error?: string;
 } {
   try {
     const parsed: unknown = JSON.parse(text);
-    const target =
+    const topBlueprint =
+      isRecord(parsed) && isRecord(parsed.characterBlueprint)
+        ? parsed.characterBlueprint
+        : undefined;
+    const rawTarget =
       isRecord(parsed) && parsed.kind === 'banshee_world_schema' && isRecord(parsed.world)
         ? parsed.world
         : isRecord(parsed) && isRecord(parsed.world)
           ? parsed.world
           : parsed;
-    if (!isRecord(target) || typeof target.title !== 'string' || !target.title.trim()) {
+    if (!isRecord(rawTarget) || typeof rawTarget.title !== 'string' || !rawTarget.title.trim()) {
       return { error: 'Файл не похож на схему мира Banshee (отсутствует название).' };
     }
+    const target: Record<string, unknown> =
+      !rawTarget.characterBlueprint && topBlueprint
+        ? { ...rawTarget, characterBlueprint: topBlueprint }
+        : rawTarget;
     const res = migrateWorldSchema(target, 0);
     if (!res) {
       return { error: 'Не удалось прочитать схему мира.' };
@@ -551,6 +602,7 @@ export function parseImportedWorldJson(text: string): {
     return {
       world: { ...res.world, isCustom: true, updatedAt: new Date().toISOString() },
       migrated: res.migrated,
+      migrationLog: res.migrationLog,
     };
   } catch {
     return { error: 'Ошибка чтения JSON: проверьте целостность файла.' };

@@ -37,6 +37,7 @@ import type {
 import { sanitizeWorldRealism } from './worldSwitches.ts';
 import { sanitizeRumorReliability } from './rumors.ts';
 import { isRawQuestId } from './wounds.ts';
+import { normalizeCalendarState } from './npcEvolution.ts';
 import {
   sanitizeBodyMeasurements,
   sanitizeBodySensitivity,
@@ -1598,30 +1599,46 @@ function applySingleOperation(
 
     case 'calendar.update': {
       const addHours = typeof p.addHours === 'number' && Number.isFinite(p.addHours) ? p.addHours : 0;
-      const totalHours = campaign.calendar.hour + addHours;
-      const nextDay = Math.max(
-        1,
-        (typeof p.day === 'number' && Number.isFinite(p.day) ? p.day : campaign.calendar.day) +
-          Math.floor(totalHours / 24),
-      );
-      const nextHour =
-        typeof p.hour === 'number' && Number.isFinite(p.hour)
-          ? Math.min(Math.max(Math.round(p.hour), 0), 23)
-          : ((totalHours % 24) + 24) % 24;
+      const addDays = typeof p.addDays === 'number' && Number.isFinite(p.addDays) ? p.addDays : 0;
+      const addMonths = typeof p.addMonths === 'number' && Number.isFinite(p.addMonths) ? p.addMonths : 0;
+      const addYears = typeof p.addYears === 'number' && Number.isFinite(p.addYears) ? p.addYears : 0;
+      const baseYear =
+        typeof p.year === 'number' && Number.isFinite(p.year) ? p.year : campaign.calendar.year;
+      const baseMonth =
+        typeof p.monthIndex === 'number' && Number.isFinite(p.monthIndex)
+          ? p.monthIndex
+          : campaign.calendar.monthIndex;
+      const baseDay =
+        typeof p.day === 'number' && Number.isFinite(p.day) ? p.day : campaign.calendar.day;
+      const baseHour =
+        typeof p.hour === 'number' && Number.isFinite(p.hour) ? p.hour : campaign.calendar.hour;
+      const nextMinute =
+        typeof p.minute === 'number' && Number.isFinite(p.minute)
+          ? Math.min(Math.max(Math.round(p.minute), 0), 59)
+          : campaign.calendar.minute ?? 0;
       const nextWeather = typeof p.weather === 'string' ? p.weather : campaign.calendar.weather;
+      const monthsPerYear = Math.max(1, world?.months.length ?? 12);
+      const nextCal = normalizeCalendarState(
+        {
+          ...campaign.calendar,
+          year: baseYear + addYears,
+          monthIndex: baseMonth + addMonths,
+          day: baseDay + addDays,
+          hour: baseHour + addHours,
+          minute: nextMinute,
+          weather: nextWeather,
+          seasonNote: typeof p.seasonNote === 'string' ? p.seasonNote : campaign.calendar.seasonNote,
+        },
+        monthsPerYear,
+        30,
+      );
       return {
         next: {
           ...campaign,
-          calendar: {
-            ...campaign.calendar,
-            day: nextDay,
-            hour: nextHour,
-            weather: nextWeather,
-            seasonNote: typeof p.seasonNote === 'string' ? p.seasonNote : campaign.calendar.seasonNote,
-          },
+          calendar: nextCal,
         },
-        before: `День ${campaign.calendar.day}, ${campaign.calendar.hour}:00`,
-        after: `День ${nextDay}, ${nextHour}:00`,
+        before: `День ${campaign.calendar.day}, ${campaign.calendar.year} г., ${campaign.calendar.hour}:${String(campaign.calendar.minute ?? 0).padStart(2, '0')}`,
+        after: `День ${nextCal.day}, ${nextCal.year} г., ${nextCal.hour}:${String(nextCal.minute ?? 0).padStart(2, '0')}`,
       };
     }
 
@@ -1632,13 +1649,31 @@ function applySingleOperation(
         (e) => e.id === op.target || e.title.toLowerCase() === title.toLowerCase(),
       );
       const recurrence: WorldCalendarEvent['recurrence'] =
+        p.recurrence === 'once' ||
         p.recurrence === 'none' ||
         p.recurrence === 'daily' ||
         p.recurrence === 'weekly' ||
         p.recurrence === 'monthly' ||
-        p.recurrence === 'yearly'
+        p.recurrence === 'yearly' ||
+        p.recurrence === 'custom'
           ? p.recurrence
-          : existing?.recurrence;
+          : existing?.recurrence ?? 'once';
+      const reminder =
+        typeof p.reminder === 'string' && p.reminder.trim()
+          ? p.reminder.trim()
+          : existing?.reminder;
+      const conditions =
+        typeof p.conditions === 'string' && p.conditions.trim()
+          ? p.conditions.trim()
+          : typeof p.checkCondition === 'string' && p.checkCondition.trim()
+            ? p.checkCondition.trim()
+            : existing?.conditions ?? existing?.checkCondition;
+      const playerInvolved =
+        typeof p.playerInvolved === 'boolean'
+          ? p.playerInvolved
+          : typeof p.heroParticipates === 'boolean'
+            ? p.heroParticipates
+            : existing?.playerInvolved ?? existing?.heroParticipates;
       const ev: WorldCalendarEvent = {
         id: existing?.id ?? makeId('cev'),
         day: typeof p.day === 'number' && Number.isFinite(p.day) ? Math.max(1, p.day) : existing?.day ?? campaign.calendar.day,
@@ -1659,15 +1694,41 @@ function applySingleOperation(
             ? Math.min(Math.max(Math.round(p.minute), 0), 59)
             : existing?.minute,
         title,
-        description: typeof p.description === 'string' ? p.description : existing?.description ?? '',
+        description:
+          typeof p.description === 'string'
+            ? p.description
+            : reminder ?? existing?.description ?? '',
+        reminder,
+        adaptRule:
+          typeof p.adaptRule === 'string' && p.adaptRule.trim()
+            ? p.adaptRule.trim()
+            : existing?.adaptRule,
+        conditions,
+        checkCondition: conditions,
         factionName: typeof p.factionName === 'string' ? p.factionName : existing?.factionName,
         status: (p.status === 'done' || p.status === 'archived' || p.status === 'scheduled'
           ? p.status
           : existing?.status ?? 'scheduled') as 'scheduled' | 'done' | 'archived',
         recurrence,
-        checkCondition: typeof p.checkCondition === 'string' ? p.checkCondition : existing?.checkCondition,
-        heroParticipates:
-          typeof p.heroParticipates === 'boolean' ? p.heroParticipates : existing?.heroParticipates,
+        customPeriodDays:
+          typeof p.customPeriodDays === 'number' && Number.isFinite(p.customPeriodDays)
+            ? Math.max(1, Math.round(p.customPeriodDays))
+            : existing?.customPeriodDays,
+        heroParticipates: playerInvolved,
+        playerInvolved,
+        source: existing?.source ?? (p.source === 'world' || p.source === 'manual' ? p.source : 'ai'),
+        canonWeight:
+          typeof p.canonWeight === 'number' && Number.isFinite(p.canonWeight)
+            ? Math.max(0, Math.min(1, p.canonWeight))
+            : existing?.canonWeight ?? 0.9,
+        arc: typeof p.arc === 'string' && p.arc.trim() ? p.arc.trim() : existing?.arc,
+        spoilerArc:
+          typeof p.spoilerArc === 'string' && p.spoilerArc.trim()
+            ? p.spoilerArc.trim()
+            : existing?.spoilerArc,
+        participants: Array.isArray(p.participants)
+          ? p.participants.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          : existing?.participants,
       };
       return {
         next: {

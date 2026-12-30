@@ -1,27 +1,28 @@
-import type { RomanceUpdate, SmartDiceRoll, WoundStage } from '../../types/index.ts';
+import type {
+  AbilityUpdate,
+  CalendarOutcomeKind,
+  CalendarOutcomeOperation,
+  CharacterProgressUpdate,
+  RomanceUpdate,
+  SmartDiceRoll,
+  TurnResponse,
+  WoundStage,
+} from '../../types/index.ts';
 import { isValidRomanceStage } from '../romance.ts';
+import { normalizeOutcomeTarget } from '../calendarOutcomes.ts';
 
-export interface ParsedNarratorTurn {
-  narrative: string;
-  suggestions: string[];
-  wound?: WoundStage;
-  fatal?: boolean;
-  resourceDelta?: Record<string, number>;
-  newMemory?: { title: string; content: string };
-  addEffect?: { name: string; kind: 'buff' | 'debuff'; duration: string; description: string };
-  locationHint?: string;
-  offscreenNote?: string;
-  gmOperations?: unknown;
-  damageType?: string;
-  aoeAttack?: { targetNames: string[]; baseStage: WoundStage; damageType?: string };
-  pendingCounterActions?: { actorName: string; action: string }[];
-  combatEnded?: boolean;
-  diceRoll?: SmartDiceRoll | null;
-  romanceUpdates?: RomanceUpdate[];
-  appliedFields: string[];
-  ignoredFields: string[];
-  parseError?: string;
-}
+export type ParsedNarratorTurn = TurnResponse;
+
+const VALID_PROGRESS_KINDS = new Set<CalendarOutcomeKind>([
+  'stat',
+  'title',
+  'ability',
+  'item',
+  'effect',
+  'reputation',
+  'custom',
+]);
+const VALID_PROGRESS_OPS = new Set<CalendarOutcomeOperation>(['add', 'set', 'remove']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -326,6 +327,140 @@ export function parseNarratorOutput(rawText: string): ParsedNarratorTurn {
       }
     }
 
+    let abilityUpdates: AbilityUpdate[] | undefined;
+    if (parsed.abilityUpdates !== undefined) {
+      if (Array.isArray(parsed.abilityUpdates)) {
+        const cleaned: AbilityUpdate[] = [];
+        for (const item of parsed.abilityUpdates) {
+          if (!isRecord(item)) {
+            ignoredFields.push('abilityUpdates[]');
+            continue;
+          }
+          const abilityId =
+            typeof item.abilityId === 'string' && item.abilityId.trim()
+              ? item.abilityId.trim()
+              : undefined;
+          const abilityName =
+            typeof item.abilityName === 'string' && item.abilityName.trim()
+              ? item.abilityName.trim()
+              : undefined;
+          if (!abilityId && !abilityName) {
+            ignoredFields.push('abilityUpdates[]');
+            continue;
+          }
+          const upd: AbilityUpdate = {};
+          if (typeof item.targetName === 'string' && item.targetName.trim()) {
+            upd.targetName = item.targetName.trim();
+          }
+          if (abilityId) upd.abilityId = abilityId;
+          if (abilityName) upd.abilityName = abilityName;
+          if (typeof item.resourceSpend === 'number' && Number.isFinite(item.resourceSpend) && item.resourceSpend >= 0) {
+            upd.resourceSpend = item.resourceSpend;
+          }
+          if (
+            typeof item.cooldownRemaining === 'number' &&
+            Number.isFinite(item.cooldownRemaining) &&
+            item.cooldownRemaining >= 0
+          ) {
+            upd.cooldownRemaining = Math.round(item.cooldownRemaining);
+          }
+          if (typeof item.newTier === 'string' && item.newTier.trim()) {
+            upd.newTier = item.newTier.trim();
+          }
+          if (typeof item.awakened === 'boolean') {
+            upd.awakened = item.awakened;
+          }
+          if (typeof item.sideEffect === 'string' && item.sideEffect.trim()) {
+            upd.sideEffect = item.sideEffect.trim();
+          }
+          if (typeof item.reason === 'string' && item.reason.trim()) {
+            upd.reason = item.reason.trim();
+          }
+          cleaned.push(upd);
+        }
+        if (cleaned.length > 0) {
+          abilityUpdates = cleaned;
+          appliedFields.push('abilityUpdates');
+        }
+      } else {
+        ignoredFields.push('abilityUpdates');
+      }
+    }
+
+    let appliedCalendarOutcomes: string[] | undefined;
+    if (parsed.appliedCalendarOutcomes !== undefined) {
+      if (Array.isArray(parsed.appliedCalendarOutcomes)) {
+        const cleanedIds = parsed.appliedCalendarOutcomes
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim());
+        if (cleanedIds.length > 0) {
+          appliedCalendarOutcomes = Array.from(new Set(cleanedIds));
+          appliedFields.push('appliedCalendarOutcomes');
+        }
+      } else {
+        ignoredFields.push('appliedCalendarOutcomes');
+      }
+    }
+
+    let characterProgressUpdates: CharacterProgressUpdate[] | undefined;
+    if (parsed.characterProgressUpdates !== undefined) {
+      if (Array.isArray(parsed.characterProgressUpdates)) {
+        const cleaned: CharacterProgressUpdate[] = [];
+        for (const item of parsed.characterProgressUpdates) {
+          if (!isRecord(item)) {
+            ignoredFields.push('characterProgressUpdates[]');
+            continue;
+          }
+          const kindRaw = typeof item.kind === 'string' ? item.kind : '';
+          const opRaw = typeof item.operation === 'string' ? item.operation : 'add';
+          if (!VALID_PROGRESS_KINDS.has(kindRaw as CalendarOutcomeKind)) {
+            ignoredFields.push('characterProgressUpdates[]');
+            continue;
+          }
+          const operation: CalendarOutcomeOperation = VALID_PROGRESS_OPS.has(
+            opRaw as CalendarOutcomeOperation,
+          )
+            ? (opRaw as CalendarOutcomeOperation)
+            : 'add';
+          const key = typeof item.key === 'string' ? item.key.trim() : '';
+          let value: CharacterProgressUpdate['value'] = '';
+          if (typeof item.value === 'number' && Number.isFinite(item.value)) {
+            value = item.value;
+          } else if (typeof item.value === 'string') {
+            value = item.value;
+          } else if (isRecord(item.value)) {
+            value = { ...item.value };
+          }
+          if (!key && value === '') {
+            ignoredFields.push('characterProgressUpdates[]');
+            continue;
+          }
+          const upd: CharacterProgressUpdate = {
+            kind: kindRaw as CalendarOutcomeKind,
+            key,
+            operation,
+            value,
+          };
+          if (item.target !== undefined) {
+            upd.target = normalizeOutcomeTarget(item.target);
+          }
+          if (typeof item.targetName === 'string' && item.targetName.trim()) {
+            upd.targetName = item.targetName.trim();
+          }
+          if (typeof item.reason === 'string' && item.reason.trim()) {
+            upd.reason = item.reason.trim();
+          }
+          cleaned.push(upd);
+        }
+        if (cleaned.length > 0) {
+          characterProgressUpdates = cleaned;
+          appliedFields.push('characterProgressUpdates');
+        }
+      } else {
+        ignoredFields.push('characterProgressUpdates');
+      }
+    }
+
     const parseError =
       ignoredFields.length > 0
         ? `Часть полей ответа имела неверный формат и была пропущена: ${ignoredFields.join(', ')}.`
@@ -348,6 +483,9 @@ export function parseNarratorOutput(rawText: string): ParsedNarratorTurn {
       combatEnded,
       diceRoll,
       romanceUpdates,
+      abilityUpdates,
+      appliedCalendarOutcomes,
+      characterProgressUpdates,
       appliedFields,
       ignoredFields,
       parseError,

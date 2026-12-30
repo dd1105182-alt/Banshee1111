@@ -823,7 +823,7 @@ export function buildFullNpcFromSchema(
       const incoming = rawNpc.stats?.[s.key];
       stats[s.key] =
         typeof incoming === 'number' && Number.isFinite(incoming)
-          ? clampNumber(Math.round(incoming), s.min, s.max)
+          ? Math.max(Math.min(s.min, 0), Math.round(incoming))
           : s.defaultValue;
     }
   } else if (rawNpc.stats) {
@@ -836,7 +836,7 @@ export function buildFullNpcFromSchema(
       const incoming = rawNpc.skills?.[sk.key];
       skills[sk.key] =
         typeof incoming === 'number' && Number.isFinite(incoming)
-          ? clampNumber(Math.round(incoming), 0, 10)
+          ? Math.max(0, Math.round(incoming))
           : 0;
     }
   } else if (rawNpc.skills) {

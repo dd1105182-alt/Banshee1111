@@ -31,7 +31,8 @@ import {
   WORLD_PRESETS,
   buildSmartWorldPromptContext,
 } from '../services/worldPresets.ts';
-import { exportWorldAsJson } from '../services/worlds.ts';
+import { buildWorldExportPayload, exportWorldAsJson } from '../services/worlds.ts';
+import { JsonExamplesMenu } from './JsonExamplesMenu.tsx';
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -722,10 +723,13 @@ export function StyleJsonTab({ world, onChangeStyle, onApplyPreset, onNotice }: 
     [world, syntheticCampaign, dryRunInput, hideSecretInDryRun],
   );
 
+  const exportPayload = useMemo(() => buildWorldExportPayload(world), [world]);
+  const blueprint = exportPayload.characterBlueprint;
+
   const handleCopyJson = async () => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(world, null, 2));
-      onNotice?.('JSON мира скопирован в буфер обмена.');
+      await navigator.clipboard.writeText(JSON.stringify(exportPayload, null, 2));
+      onNotice?.('JSON мира (включая characterBlueprint) скопирован в буфер обмена.');
     } catch {
       onNotice?.('Не удалось скопировать JSON.');
     }
@@ -846,9 +850,46 @@ export function StyleJsonTab({ world, onChangeStyle, onApplyPreset, onNotice }: 
             </button>
           </div>
         </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-elevated border border-hairline">
+          <span className="text-[11px] text-secondary">
+            Полные примеры (без скрытых полей) для внешних ИИ и импортёров:
+          </span>
+          <JsonExamplesMenu world={world} defaultPreviewKind="world" onNotice={onNotice} compact />
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-lg bg-elevated border border-hairline text-[11px]">
+          <div>
+            <span className="text-muted block">Схема (stat / тиры)</span>
+            <strong className="font-mono-data text-primary">
+              {blueprint.creationSchema.stats.length} / {blueprint.creationSchema.statTiers.length}
+            </strong>
+          </div>
+          <div>
+            <span className="text-muted block">Каталог способностей</span>
+            <strong className="font-mono-data text-primary">
+              {blueprint.abilityCatalog.length}
+            </strong>
+          </div>
+          <div>
+            <span className="text-muted block">Видимые / секретные поля</span>
+            <strong className="font-mono-data text-primary">
+              {blueprint.fieldVisibility?.visibleFields.length ?? 0} /{' '}
+              {blueprint.fieldVisibility?.secretFields.length ?? 0}
+            </strong>
+          </div>
+          <div>
+            <span className="text-muted block">Стартовый лист</span>
+            <strong className="text-primary">
+              {blueprint.starterSheet ? 'Задан' : 'По умолчанию'}
+            </strong>
+          </div>
+        </div>
+        <p className="text-[11px] text-muted">
+          При экспорте блок <span className="font-mono-data text-secondary">characterBlueprint</span> синхронизируется
+          и в корне JSON, и внутри <span className="font-mono-data text-secondary">world.characterBlueprint</span>.
+        </p>
         {showJson && (
           <pre className="p-3 rounded-lg bg-elevated border border-hairline text-[11px] text-secondary overflow-auto max-h-64 font-mono-data">
-            {JSON.stringify(world, null, 2)}
+            {JSON.stringify(exportPayload, null, 2)}
           </pre>
         )}
       </div>

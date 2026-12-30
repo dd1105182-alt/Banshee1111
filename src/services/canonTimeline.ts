@@ -21,6 +21,23 @@ import { createDefaultNpcRomanceState } from './romance.ts';
 import { getEffectiveCreationSchema } from './creationSchema.ts';
 import { sendWithFallback } from './llm/client.ts';
 import type { LlmMessage } from './llm/types.ts';
+import {
+  abilityEntryToTechnique,
+  sanitizeAbilityList,
+} from './abilitiesAndBlueprint.ts';
+import {
+  inventoryItemToEquipmentItem,
+  sanitizeInventoryList,
+} from './inventoryItems.ts';
+import {
+  sanitizeBodyMeasurements,
+  sanitizeIsVirgin,
+  sanitizePartnersCount,
+} from '../data/fetishCatalog.ts';
+import {
+  computeCharacterCurrentAge,
+  sanitizeNpcMilestones,
+} from './npcEvolution.ts';
 
 export const CODEX_STAGE_LABELS: Record<CodexStage, string> = {
   early: 'Ранняя арка',
@@ -175,6 +192,22 @@ export function sanitizeCodexCharacters(raw: unknown): CodexCharacterEntry[] {
         typeof item.ageAtStart === 'number' && Number.isFinite(item.ageAtStart)
           ? Math.max(0, Math.round(item.ageAtStart))
           : undefined,
+      birthYear:
+        typeof item.birthYear === 'number' && Number.isFinite(item.birthYear)
+          ? Math.round(item.birthYear)
+          : undefined,
+      birthMonthIndex:
+        typeof item.birthMonthIndex === 'number' && Number.isFinite(item.birthMonthIndex)
+          ? Math.max(0, Math.round(item.birthMonthIndex))
+          : undefined,
+      birthDay:
+        typeof item.birthDay === 'number' && Number.isFinite(item.birthDay)
+          ? Math.min(31, Math.max(1, Math.round(item.birthDay)))
+          : undefined,
+      npcMilestones: (() => {
+        const parsed = sanitizeNpcMilestones(item.npcMilestones);
+        return parsed.length > 0 ? parsed : undefined;
+      })(),
       defaultLocation:
         typeof item.defaultLocation === 'string' && item.defaultLocation.trim()
           ? item.defaultLocation.trim()
@@ -186,15 +219,89 @@ export function sanitizeCodexCharacters(raw: unknown): CodexCharacterEntry[] {
       hiddenGoals: typeof item.hiddenGoals === 'string' ? item.hiddenGoals : undefined,
       scheduleSummary: typeof item.scheduleSummary === 'string' ? item.scheduleSummary : undefined,
       familySummary: typeof item.familySummary === 'string' ? item.familySummary : undefined,
-      profileZones: profileZones && profileZones.length > 0 ? profileZones : undefined,
+      profileZones: (() => {
+        const sanitizedBm = sanitizeBodyMeasurements(item.bodyMeasurements);
+        if (profileZones && profileZones.length > 0) return profileZones;
+        if (sanitizedBm?.zones && sanitizedBm.zones.length > 0) {
+          return sanitizedBm.zones.map((z) => ({
+            id: z.id,
+            label: z.label,
+            value: z.value,
+            isSecret: z.isSecret === true,
+          }));
+        }
+        return undefined;
+      })(),
       stats: stats && Object.keys(stats).length > 0 ? stats : undefined,
       skills: skills && Object.keys(skills).length > 0 ? skills : undefined,
       techniques: Array.isArray(item.techniques)
         ? item.techniques.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
         : undefined,
-      items: Array.isArray(item.items)
-        ? item.items.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-        : undefined,
+      abilities: (() => {
+        const parsed = sanitizeAbilityList(
+          Array.isArray(item.abilities) && item.abilities.length > 0
+            ? item.abilities
+            : item.techniques,
+        );
+        return parsed.length > 0 ? parsed : undefined;
+      })(),
+      items: (() => {
+        const legacyItems = Array.isArray(item.items)
+          ? item.items.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          : [];
+        if (legacyItems.length > 0) return legacyItems;
+        const parsedInv = sanitizeInventoryList(item.inventory);
+        return parsedInv.length > 0 ? parsedInv.map((it) => it.name) : undefined;
+      })(),
+      inventory: (() => {
+        const parsed = sanitizeInventoryList(
+          Array.isArray(item.inventory) && item.inventory.length > 0
+            ? item.inventory
+            : item.items,
+        );
+        return parsed.length > 0 ? parsed : undefined;
+      })(),
+      isVirgin: sanitizeIsVirgin(item.isVirgin),
+      partnersCount: sanitizePartnersCount(item.partnersCount),
+      sexualHistoryNote:
+        typeof item.sexualHistoryNote === 'string' && item.sexualHistoryNote.trim()
+          ? item.sexualHistoryNote.trim()
+          : undefined,
+      sexualHistorySecret:
+        typeof item.sexualHistorySecret === 'boolean' ? item.sexualHistorySecret : undefined,
+      bodyMeasurements: (() => {
+        const sanitizedBm = sanitizeBodyMeasurements(item.bodyMeasurements);
+        if (sanitizedBm) {
+          if (
+            (!sanitizedBm.zones || sanitizedBm.zones.length === 0) &&
+            profileZones &&
+            profileZones.length > 0
+          ) {
+            return {
+              ...sanitizedBm,
+              zones: profileZones.map((z) => ({
+                id: z.id,
+                label: z.label,
+                value: z.value,
+                isSecret: z.isSecret === true,
+              })),
+            };
+          }
+          return sanitizedBm;
+        }
+        if (profileZones && profileZones.length > 0) {
+          return {
+            isSecret: item.isSecret === true,
+            zones: profileZones.map((z) => ({
+              id: z.id,
+              label: z.label,
+              value: z.value,
+              isSecret: z.isSecret === true,
+            })),
+          };
+        }
+        return undefined;
+      })(),
       woundStatus,
       woundSlots,
       relations,
@@ -791,6 +898,26 @@ export function instantiateCharacterFromCodex(
     speechStyle: entry.speechStyle,
     hiddenGoals: entry.hiddenGoals,
     gender: entry.gender,
+    birthYear: entry.birthYear,
+    birthMonthIndex: entry.birthMonthIndex,
+    birthDay: entry.birthDay,
+    ageAtStart: entry.ageAtStart,
+    startYear: world?.startingYear ?? campaign.calendar.year,
+    age: computeCharacterCurrentAge(
+      {
+        birthYear: entry.birthYear,
+        birthMonthIndex: entry.birthMonthIndex,
+        birthDay: entry.birthDay,
+        ageAtStart: entry.ageAtStart,
+        startYear: world?.startingYear ?? campaign.calendar.year,
+      },
+      campaign.calendar,
+      world,
+    ),
+    npcMilestones: entry.npcMilestones
+      ? entry.npcMilestones.map((m) => ({ ...m }))
+      : undefined,
+    appliedMilestoneIds: [],
     species: entry.species,
     wound: entry.woundStatus ?? deriveWoundStageFromSlots(woundSlots),
     woundSlots,
@@ -799,13 +926,18 @@ export function instantiateCharacterFromCodex(
     stats,
     skills,
     equipment: {},
-    inventory: (entry.items ?? []).map((name, idx) => ({
-      id: `item_cdx_${idx}_${makeId('i')}`,
-      name,
-      slot: 'held',
-      description: 'Стартовый предмет из канона.',
-      quantity: 1,
-    })),
+    inventory: (() => {
+      if (entry.inventory && entry.inventory.length > 0) {
+        return entry.inventory.map(inventoryItemToEquipmentItem);
+      }
+      return (entry.items ?? []).map((name, idx) => ({
+        id: `item_cdx_${idx}_${makeId('i')}`,
+        name,
+        slot: 'held',
+        description: 'Стартовый предмет из канона.',
+        quantity: 1,
+      }));
+    })(),
     resources: (world?.resources ?? []).map((r) => ({
       key: r.key,
       name: r.name,
@@ -814,30 +946,58 @@ export function instantiateCharacterFromCodex(
       max: r.max,
       unit: r.unit,
     })),
-    techniques: (entry.techniques ?? []).map((name, idx) => ({
-      id: `tech_cdx_${idx}_${makeId('t')}`,
-      name,
-      category: 'Канон',
-      cost: '—',
-      description: 'Базовая техника персонажа.',
-    })),
+    techniques: (() => {
+      if (entry.abilities && entry.abilities.length > 0) {
+        return entry.abilities.map(abilityEntryToTechnique);
+      }
+      return (entry.techniques ?? []).map((name, idx) => ({
+        id: `tech_cdx_${idx}_${makeId('t')}`,
+        name,
+        category: 'Канон',
+        cost: '—',
+        description: 'Базовая техника персонажа.',
+        kind: 'technique',
+        effectSummary: 'Базовая техника персонажа.',
+      }));
+    })(),
     effects: [],
     locationId: matchedLoc?.id ?? campaign.currentLocationId,
     alive: true,
     importance,
     manualOverrides: entry.lockRelations ? { lockRelations: true } : undefined,
-    bodyMeasurements:
-      entry.profileZones && entry.profileZones.length > 0
-        ? {
-            isSecret: entry.isSecret === true,
-            zones: entry.profileZones.map((z) => ({
-              id: z.id,
-              label: z.label,
-              value: z.value,
-              isSecret: z.isSecret,
-            })),
-          }
-        : undefined,
+    isVirgin: entry.isVirgin,
+    partnersCount: entry.partnersCount,
+    sexualHistoryNote: entry.sexualHistoryNote,
+    sexualHistorySecret: entry.sexualHistorySecret,
+    bodyMeasurements: (() => {
+      if (entry.bodyMeasurements) {
+        const zones =
+          entry.bodyMeasurements.zones && entry.bodyMeasurements.zones.length > 0
+            ? entry.bodyMeasurements.zones.map((z) => ({ ...z }))
+            : entry.profileZones?.map((z) => ({
+                id: z.id,
+                label: z.label,
+                value: z.value,
+                isSecret: z.isSecret,
+              }));
+        return {
+          ...entry.bodyMeasurements,
+          zones,
+        };
+      }
+      if (entry.profileZones && entry.profileZones.length > 0) {
+        return {
+          isSecret: entry.isSecret === true,
+          zones: entry.profileZones.map((z) => ({
+            id: z.id,
+            label: z.label,
+            value: z.value,
+            isSecret: z.isSecret,
+          })),
+        };
+      }
+      return undefined;
+    })(),
     notes: [
       `Статус на старте: ${entry.statusAtStart}${entry.ageAtStart !== undefined ? ` · возраст ~${entry.ageAtStart}` : ''}`,
       entry.familySummary ? `Семья: ${entry.familySummary}` : '',

@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Plus, X } from 'lucide-react';
-import type { Campaign, WorldCalendarEvent, WorldSchema } from '../types/index.ts';
+import type { CalendarOutcome, Campaign, WorldCalendarEvent, WorldSchema } from '../types/index.ts';
+import { applyCalendarEventOutcomes } from '../services/calendarOutcomes.ts';
+import { CalendarOutcomeBadges, CalendarOutcomesEditor } from './CalendarOutcomesEditor.tsx';
 
 interface WorldCalendarPanelProps {
   campaign: Campaign;
@@ -10,11 +12,13 @@ interface WorldCalendarPanelProps {
 }
 
 const RECURRENCE_LABELS: Record<NonNullable<WorldCalendarEvent['recurrence']>, string> = {
+  once: 'Разовый',
   none: 'Разовое',
   daily: 'Каждый день',
   weekly: 'Раз в неделю',
   monthly: 'Каждый месяц',
   yearly: 'Каждый год',
+  custom: 'Свой период',
 };
 
 function matchesDay(
@@ -50,6 +54,7 @@ export function WorldCalendarPanel({
   const [recurrence, setRecurrence] = useState<NonNullable<WorldCalendarEvent['recurrence']>>('none');
   const [checkCondition, setCheckCondition] = useState('');
   const [heroParticipates, setHeroParticipates] = useState(false);
+  const [outcomes, setOutcomes] = useState<CalendarOutcome[]>([]);
 
   const calendarEvents = campaign.calendarEvents ?? [];
   const activeEvents = calendarEvents.filter((e) => e.status !== 'archived');
@@ -75,6 +80,7 @@ export function WorldCalendarPanel({
       heroParticipates,
       factionName: campaign.factions[0]?.name,
       status: 'scheduled',
+      outcomes,
     };
     onUpdateCampaign({
       ...campaign,
@@ -85,8 +91,26 @@ export function WorldCalendarPanel({
     setCheckCondition('');
     setHeroParticipates(false);
     setRecurrence('none');
+    setOutcomes([]);
     setModalOpen(false);
     onNotice?.(`Событие «${cleanTitle}» добавлено в календарь.`);
+  };
+
+  const handleManualApply = (ev: WorldCalendarEvent) => {
+    const res = applyCalendarEventOutcomes(campaign, ev.id, {
+      world,
+      turnNumber: campaign.turnCount,
+      sourceLabel: `Вручную · «${ev.title}»`,
+      forceAll: true,
+    });
+    onUpdateCampaign(res.updated);
+    if (res.appliedDeltas.length > 0) {
+      onNotice?.(`Выдано по «${ev.title}»: ${res.appliedDeltas.join('; ')}`);
+    } else if (res.skipped.length > 0) {
+      onNotice?.(`Пропущено: ${res.skipped.join(' ')}`);
+    } else {
+      onNotice?.('Все награды этого события уже выданы.');
+    }
   };
 
   const listToRender = boardTab === 'board' ? activeEvents : archivedEvents;
@@ -200,6 +224,23 @@ export function WorldCalendarPanel({
                   {ev.checkCondition && <span>Проверка: {ev.checkCondition}</span>}
                   {ev.heroParticipates && <span className="text-accent">Герой участвует сам</span>}
                 </div>
+                <CalendarOutcomeBadges
+                  outcomes={ev.outcomes ?? []}
+                  world={world}
+                  campaignCharacters={campaign.characters}
+                  campaignFactions={campaign.factions}
+                  onManualApply={() => handleManualApply(ev)}
+                />
+                {ev.outcomeLog && ev.outcomeLog.length > 0 && boardTab === 'archive' && (
+                  <div className="mt-1.5 p-2 rounded-lg bg-elevated border border-hairline space-y-0.5 text-[10px]">
+                    <p className="font-medium text-secondary">Лог начислений:</p>
+                    {ev.outcomeLog.slice(0, 6).map((line, idx) => (
+                      <p key={`${ev.id}_log_${idx}`} className="font-mono-data text-muted">
+                        {line}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {boardTab === 'board' ? (
@@ -265,7 +306,7 @@ export function WorldCalendarPanel({
           aria-modal="true"
           aria-label="Новое событие"
         >
-          <div className="w-full max-w-lg rounded-2xl bg-elevated border border-hairline p-6 space-y-4">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-elevated border border-hairline p-6 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <h3 className="font-display text-2xl font-semibold text-primary">Новое событие</h3>
               <button
@@ -400,6 +441,14 @@ export function WorldCalendarPanel({
                 />
                 <span className="text-primary">Герой участвует сам</span>
               </label>
+
+              <CalendarOutcomesEditor
+                outcomes={outcomes}
+                world={world}
+                campaignCharacters={campaign.characters}
+                campaignFactions={campaign.factions}
+                onChange={setOutcomes}
+              />
             </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-hairline">

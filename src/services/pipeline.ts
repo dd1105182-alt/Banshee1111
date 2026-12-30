@@ -1,9 +1,11 @@
 import type {
+  AbilityUpdate,
   ActionMode,
   ApiSettings,
   BodyMeasurements,
   Campaign,
   CharacterProfile,
+  CharacterProgressUpdate,
   CompressionLevel,
   CustomWorldParamEntry,
   DiceRollRecord,
@@ -55,6 +57,21 @@ import {
   instantiateCharacterFromCodex,
   syncCanonNpcOnEncounter,
 } from './canonTimeline.ts';
+import {
+  advanceCalendarEventsOnTime,
+  buildCalendarPromptContext,
+  sanitizeCalendarEvents,
+} from './calendarEvents.ts';
+import {
+  applyCalendarEventOutcomes,
+  applyCharacterProgressUpdates,
+  formatCampaignDateLabel,
+} from './calendarOutcomes.ts';
+import {
+  applyAbilityUpdatesToCharacters,
+  formatAbilitiesForPrompt,
+} from './abilitiesAndBlueprint.ts';
+import { evolveCampaignNpcs } from './npcEvolution.ts';
 import {
   DEFAULT_STAT_TIERS,
   applyActionProgression,
@@ -184,9 +201,17 @@ function buildSystemPrompt(
   const heroResources = (hero?.resources ?? [])
     .map((r) => `${r.name} ${r.value}/${r.max}`)
     .join(', ');
-  const heroAbilities = (hero?.techniques ?? [])
-    .slice(0, 6)
-    .map((t) => `- ${t.name} (${t.cost}): ${t.judgeEffect || t.narratorNote || t.shortLine || t.description}`)
+  const hideSecretAbilities = options?.hideSecret ?? true;
+  const heroAbilities = hero
+    ? formatAbilitiesForPrompt(hero, { hideSecret: hideSecretAbilities, maxItems: 8 })
+    : '';
+  const sceneNpcAbilities = campaign.characters
+    .filter((c) => c.alive && c.inScene && !c.isPlayer)
+    .map((npc) => {
+      const formatted = formatAbilitiesForPrompt(npc, { hideSecret: hideSecretAbilities, maxItems: 4 });
+      return formatted ? `${npc.name}:\n${formatted}` : '';
+    })
+    .filter(Boolean)
     .join('\n');
   const heroEffects = (hero?.effects ?? [])
     .map((e) => `${e.name} (${e.duration})`)
@@ -237,10 +262,12 @@ function buildSystemPrompt(
     `Текущая локация: ${loc?.name ?? 'Неизвестно'} (${loc?.atmosphere ?? ''}). День ${campaign.calendar.day}, ${String(campaign.calendar.hour).padStart(2, '0')}:00. Погода: ${campaign.calendar.weather}.`,
     `Персонажи в сцене: ${present || 'только герой'}.`,
     `Герой: ${hero?.name ?? 'Безымянный'}, состояние ран: ${hero?.wound ?? 'healthy'}.${heroResources ? ` Ресурсы: ${heroResources}.` : ''}${heroEffects ? ` Эффекты: ${heroEffects}.` : ''}`,
-    heroAbilities ? `Умения героя:\n${heroAbilities}` : '',
+    heroAbilities ? `Способности героя:\n${heroAbilities}` : '',
+    sceneNpcAbilities ? `Способности NPC в сцене:\n${sceneNpcAbilities}` : '',
     activeQuests ? `Активные задания:\n${activeQuests}` : '',
     pinnedMemories ? `Важная память:\n${pinnedMemories}` : '',
     smartWorld.promptBlock ? `УМНЫЙ КОНТЕКСТ МИРА:\n${smartWorld.promptBlock}` : '',
+    buildCalendarPromptContext(campaign, world, { hideSecret: options?.hideSecret ?? true }),
     buildTimelinePromptContext(campaign, world, { hideSecret: options?.hideSecret ?? true }).promptBlock,
     gameRulesPrompt,
     romanceNote,
@@ -280,8 +307,11 @@ function buildSystemPrompt(
     '- ВИДИМЫЕ СТАТУСЫ И ВНЕШНОСТЬ: в сценах встречи и диалогах естественно учитывай видимые (не isSecret) детали: привлекательную/открытую внешность, одежду, беременность и заметные приметы.',
     '- ПРОГРЕСС ОТ ДЕЙСТВИЙ: за заметные, осмысленные действия герой со временем растёт в характеристиках и навыках (вплоть до следующего ранга мастерства).',
     'Отвечай на русском языке. По возможности верни JSON-объект вида:',
-    '{"narrative": "2–3 абзаца сцены", "diceRoll": null, "suggestions": ["вариант 1", "вариант 2", "вариант 3"], "wound": "healthy|scratch|wound|severe", "damageType": "режущий|огонь|молния|...", "fatal": false, "resourceDelta": {}, "aoeAttack": {"targetNames": [], "baseStage": "scratch", "damageType": ""}, "pendingCounterActions": [], "combatEnded": false, "offscreenNote": "необязательная заметка о жизни за кадром", "romanceUpdates": [], "gmOperations": []}',
+    '{"narrative": "2–3 абзаца сцены", "diceRoll": null, "suggestions": ["вариант 1", "вариант 2", "вариант 3"], "wound": "healthy|scratch|wound|severe", "damageType": "режущий|огонь|молния|...", "fatal": false, "resourceDelta": {}, "aoeAttack": {"targetNames": [], "baseStage": "scratch", "damageType": ""}, "pendingCounterActions": [], "combatEnded": false, "offscreenNote": "необязательная заметка о жизни за кадром", "romanceUpdates": [], "abilityUpdates": [], "appliedCalendarOutcomes": [], "characterProgressUpdates": [], "gmOperations": []}',
     'Поле "romanceUpdates" опционально: [{"npcId": "id_npc", "attractionDelta": 5, "newStage": "none|curious|flirting|affectionate|intimate_ready", "initiativeAction": "действие NPC", "reason": "причина"}].',
+    'Поле "abilityUpdates" опционально: [{"targetName": "hero|имя_NPC", "abilityId": "id", "abilityName": "название", "resourceSpend": 2, "cooldownRemaining": 2, "newTier": "Ранг 2", "awakened": false, "sideEffect": "Перегрев", "reason": "причина"}].',
+    'Поле "appliedCalendarOutcomes" опционально: ["id_награды"] — только для наград сценарных событий календаря, условия которых реально выполнены в этой сцене.',
+    'Поле "characterProgressUpdates" опционально: [{"target": "player|party|{npcId}", "kind": "stat|title|ability|item|effect|reputation|custom", "key": "id_или_поле", "operation": "add|set|remove", "value": 1, "reason": "причина"}].',
     'Если бросок нужен, передай: "diceRoll": {"formula": "1d100", "value": 42, "target": 60, "success": true, "reason": "кратко зачем проверка"}.',
   ]
     .filter(Boolean)
@@ -691,6 +721,9 @@ export async function runGameTurnPipeline(
   let gmOperationsRaw: unknown;
   let parsedSmartDiceRoll: SmartDiceRoll | null | undefined;
   let parsedRomanceUpdates: RomanceUpdate[] | undefined;
+  let parsedAbilityUpdates: AbilityUpdate[] | undefined;
+  let parsedAppliedCalendarOutcomes: string[] | undefined;
+  let parsedCharacterProgressUpdates: CharacterProgressUpdate[] | undefined;
 
   const canCallLive = hasUsableApiKey(apiSettings, 'game');
   let usedProfileDetail = 'Ответ получен от выбранной модели';
@@ -767,6 +800,9 @@ export async function runGameTurnPipeline(
       gmOperationsRaw = parsed.gmOperations;
       parsedSmartDiceRoll = parsed.diceRoll;
       parsedRomanceUpdates = parsed.romanceUpdates;
+      parsedAbilityUpdates = parsed.abilityUpdates;
+      parsedAppliedCalendarOutcomes = parsed.appliedCalendarOutcomes;
+      parsedCharacterProgressUpdates = parsed.characterProgressUpdates;
       const fallbackNote = res.usedFallback
         ? `Резервный ключ: переключение с «${res.fallbackFrom ?? 'основного'}» (${res.fallbackReason ?? 'ошибка'}) на «${res.usedProfileName ?? 'резервный'}».`
         : '';
@@ -1279,6 +1315,15 @@ export async function runGameTurnPipeline(
         appliedRomanceUpdates = romRes.appliedUpdates;
       }
     }
+    if (parsedAbilityUpdates && parsedAbilityUpdates.length > 0) {
+      const abRes = applyAbilityUpdatesToCharacters(workingCharacters, parsedAbilityUpdates, {
+        heroId: hero?.id,
+      });
+      workingCharacters = abRes.nextCharacters;
+      if (abRes.appliedDeltas.length > 0) {
+        appliedDeltas.push(...abRes.appliedDeltas);
+      }
+    }
   }
 
   const narratorTurn: TurnEntry = {
@@ -1329,9 +1374,100 @@ export async function runGameTurnPipeline(
 
   let stage6Snapshot: Campaign['gmLastSnapshot'];
   if (autoConsequenceOps.length > 0) {
-    const autoRes = applyGmOperations(updatedCampaign, autoConsequenceOps, 'turn');
+    const autoRes = applyGmOperations(updatedCampaign, autoConsequenceOps, 'turn', { world });
     updatedCampaign = autoRes.updated;
     stage6Snapshot = autoRes.snapshot;
+  }
+
+  if (mode !== 'ooc') {
+    const calRes = advanceCalendarEventsOnTime(updatedCampaign, world, nextNarratorTurnNumber);
+    if (
+      calRes.triggeredSceneEvents.length > 0 ||
+      calRes.archivedEvents.length > 0 ||
+      calRes.spawnedEvents.length > 0
+    ) {
+      updatedCampaign = calRes.updated;
+      if (calRes.notices.length > 0) {
+        const calNotice = calRes.notices.join(' ');
+        warning = warning ? `${warning} ${calNotice}` : calNotice;
+      }
+      if (calRes.appliedOutcomeDeltas.length > 0) {
+        appliedDeltas.push(...calRes.appliedOutcomeDeltas);
+      }
+      if (calRes.triggeredSceneEvents.length > 0) {
+        const sceneLines = calRes.triggeredSceneEvents
+          .map(
+            (ev) =>
+              `• ${ev.title}: ${ev.reminder?.trim() || ev.description}${ev.adaptRule ? ` [Adapt: ${ev.adaptRule}]` : ''}`,
+          )
+          .join('\n');
+        updatedCampaign = {
+          ...updatedCampaign,
+          turns: updatedCampaign.turns.map((t, idx) =>
+            idx === updatedCampaign.turns.length - 1
+              ? {
+                  ...t,
+                  text: `${t.text}\n\n— Календарное событие в сцене —\n${sceneLines}`,
+                }
+              : t,
+          ),
+        };
+      }
+    }
+
+    // Apply AI-selected outcomes for playerInvolved calendar events (idempotent via outcome.applied)
+    if (parsedAppliedCalendarOutcomes && parsedAppliedCalendarOutcomes.length > 0) {
+      const outcomeIdSet = new Set(parsedAppliedCalendarOutcomes);
+      const matchingEvents = (updatedCampaign.calendarEvents ?? []).filter((ev) =>
+        (ev.outcomes ?? []).some((o) => !o.applied && outcomeIdSet.has(o.id)),
+      );
+      for (const ev of matchingEvents) {
+        const outRes = applyCalendarEventOutcomes(updatedCampaign, ev.id, {
+          world,
+          outcomeIds: parsedAppliedCalendarOutcomes,
+          turnNumber: nextNarratorTurnNumber,
+          sourceLabel: `Сцена · «${ev.title}»`,
+        });
+        updatedCampaign = outRes.updated;
+        if (outRes.appliedDeltas.length > 0) {
+          appliedDeltas.push(...outRes.appliedDeltas);
+        }
+      }
+    }
+
+    // Apply optional dynamic characterProgressUpdates outside the calendar
+    if (parsedCharacterProgressUpdates && parsedCharacterProgressUpdates.length > 0) {
+      const progRes = applyCharacterProgressUpdates(updatedCampaign, parsedCharacterProgressUpdates, {
+        world,
+        turnNumber: nextNarratorTurnNumber,
+        dateLabel: formatCampaignDateLabel(updatedCampaign, world),
+      });
+      updatedCampaign = progRes.updated;
+      if (progRes.appliedDeltas.length > 0) {
+        appliedDeltas.push(...progRes.appliedDeltas);
+      }
+    }
+
+    // Automatic NPC time evolution: dynamic age, due canon milestones, and year-boundary inventory updates
+    const evoRes = evolveCampaignNpcs(updatedCampaign, world, {
+      source: updatedCampaign.calendar.year !== campaign.calendar.year ? 'time_skip' : 'canon_milestone',
+      allowInventoryUpdate: updatedCampaign.calendar.year !== campaign.calendar.year,
+      previousCalendar: campaign.calendar,
+      turnNumber: nextNarratorTurnNumber,
+    });
+    if (evoRes.changesCount > 0 || evoRes.updated.characters !== updatedCampaign.characters) {
+      updatedCampaign = evoRes.updated;
+      if (evoRes.notices.length > 0) {
+        const evoNotice = evoRes.notices.join(' ');
+        warning = warning ? `${warning} ${evoNotice}` : evoNotice;
+      }
+      if (evoRes.milestoneChanges.length > 0) {
+        appliedDeltas.push(...evoRes.milestoneChanges.map((m) => `веха: ${m}`));
+      }
+      if (evoRes.ageChanges.length > 0) {
+        appliedDeltas.push(...evoRes.ageChanges.map((a) => `возраст: ${a}`));
+      }
+    }
   }
 
   if (gmOperationsRaw !== undefined) {
@@ -1970,9 +2106,21 @@ export function createCampaignFromBuilder(
       monthIndex: 0,
       day: world.startingDay ?? 1,
       hour: world.startingHour ?? 19,
+      minute: world.startingMinute ?? 0,
       weather: world.startingWeather ?? 'Прохладный ветер, переменная облачность',
       seasonNote: world.calendarName,
     },
+    calendarEvents: sanitizeCalendarEvents(
+      world.calendarEvents ?? [],
+      {
+        year: world.startingYear ?? 1,
+        monthIndex: 0,
+        day: world.startingDay ?? 1,
+        hour: world.startingHour ?? 19,
+        minute: world.startingMinute ?? 0,
+      },
+      'world',
+    ),
     sceneAtmosphere: world.tone ? `${world.description} (${world.tone})` : world.description,
     turnCount: 1,
     playTimeMinutes: 0,

@@ -30,6 +30,11 @@ import {
 } from './wounds.ts';
 import { sanitizeNpcRomanceState } from './romance.ts';
 import { sanitizeTimelineEvents } from './canonTimeline.ts';
+import { sanitizeCalendarEvents } from './calendarEvents.ts';
+import {
+  sanitizeEvolutionSource,
+  sanitizeNpcMilestones,
+} from './npcEvolution.ts';
 
 const STORAGE_KEY = 'banshee_chronicle_state_v1';
 const CORRUPT_BACKUP_KEY = 'banshee_chronicle_corrupt_backup_v1';
@@ -277,6 +282,30 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
         : undefined,
     gender: typeof raw.gender === 'string' ? raw.gender : undefined,
     birthDate: typeof raw.birthDate === 'string' ? raw.birthDate : undefined,
+    birthYear:
+      typeof raw.birthYear === 'number' && Number.isFinite(raw.birthYear)
+        ? Math.round(raw.birthYear)
+        : undefined,
+    birthMonthIndex:
+      typeof raw.birthMonthIndex === 'number' && Number.isFinite(raw.birthMonthIndex)
+        ? Math.max(0, Math.round(raw.birthMonthIndex))
+        : undefined,
+    birthDay:
+      typeof raw.birthDay === 'number' && Number.isFinite(raw.birthDay)
+        ? Math.min(31, Math.max(1, Math.round(raw.birthDay)))
+        : undefined,
+    age:
+      typeof raw.age === 'number' && Number.isFinite(raw.age)
+        ? Math.max(0, Math.round(raw.age))
+        : undefined,
+    ageAtStart:
+      typeof raw.ageAtStart === 'number' && Number.isFinite(raw.ageAtStart)
+        ? Math.max(0, Math.round(raw.ageAtStart))
+        : undefined,
+    startYear:
+      typeof raw.startYear === 'number' && Number.isFinite(raw.startYear)
+        ? Math.round(raw.startYear)
+        : undefined,
     species:
       typeof raw.species === 'string' && raw.species.trim()
         ? raw.species
@@ -416,6 +445,13 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
       : undefined,
     romanceState: sanitizeNpcRomanceState(raw.romanceState),
     codexId: typeof raw.codexId === 'string' && raw.codexId.trim() ? raw.codexId.trim() : undefined,
+    npcMilestones: (() => {
+      const parsed = sanitizeNpcMilestones(raw.npcMilestones);
+      return parsed.length > 0 ? parsed : undefined;
+    })(),
+    appliedMilestoneIds: Array.isArray(raw.appliedMilestoneIds)
+      ? raw.appliedMilestoneIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : undefined,
     chronology: Array.isArray(raw.chronology)
       ? raw.chronology
           .filter(isRecord)
@@ -424,6 +460,21 @@ function migrateCharacter(raw: unknown, idx: number): CharacterProfile | null {
             id: asString(e.id, `chr_${idx}_${eIdx}`),
             dateLabel: asString(e.dateLabel, 'Событие'),
             note: String(e.note).trim(),
+            source: typeof e.source === 'string' && e.source.trim() ? e.source.trim() : undefined,
+            evolutionSource: sanitizeEvolutionSource(e.evolutionSource),
+            milestoneId:
+              typeof e.milestoneId === 'string' && e.milestoneId.trim()
+                ? e.milestoneId.trim()
+                : undefined,
+            reason: typeof e.reason === 'string' && e.reason.trim() ? e.reason.trim() : undefined,
+            revertSnapshot: isRecord(e.revertSnapshot)
+              ? (e.revertSnapshot as CharacterProfile['chronology'] extends (infer T)[] | undefined
+                  ? T extends { revertSnapshot?: infer S }
+                    ? S
+                    : never
+                  : never)
+              : undefined,
+            reverted: typeof e.reverted === 'boolean' ? e.reverted : undefined,
           }))
       : undefined,
   };
@@ -609,33 +660,17 @@ export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; mi
       ? Math.max(0, raw.turnCount)
       : turns.reduce((max, t) => (typeof t.turnNumber === 'number' ? Math.max(max, t.turnNumber) : max), 0);
 
-  const calendarEvents: NonNullable<Campaign['calendarEvents']> = asArray<unknown>(raw.calendarEvents, [])
-    .filter(isRecord)
-    .map((ev, eIdx) => {
-      const st = ev.status;
-      const status: 'scheduled' | 'done' | 'archived' =
-        st === 'done' || st === 'archived' ? st : 'scheduled';
-      const rec = ev.recurrence;
-      const recurrence: NonNullable<Campaign['calendarEvents']>[number]['recurrence'] =
-        rec === 'none' || rec === 'daily' || rec === 'weekly' || rec === 'monthly' || rec === 'yearly'
-          ? rec
-          : undefined;
-      return {
-        id: asString(ev.id, `cev_${eIdx}_${Date.now()}`),
-        day: Math.max(1, asNumber(ev.day, 1)),
-        monthIndex: Math.max(0, asNumber(ev.monthIndex, 0)),
-        year: asNumber(ev.year, asNumber(rawCalendar?.year, 1)),
-        hour: typeof ev.hour === 'number' && Number.isFinite(ev.hour) ? ev.hour : undefined,
-        minute: typeof ev.minute === 'number' && Number.isFinite(ev.minute) ? ev.minute : undefined,
-        recurrence,
-        checkCondition: typeof ev.checkCondition === 'string' ? ev.checkCondition : undefined,
-        heroParticipates: typeof ev.heroParticipates === 'boolean' ? ev.heroParticipates : undefined,
-        title: asString(ev.title, 'Событие мира'),
-        description: asString(ev.description, ''),
-        factionName: typeof ev.factionName === 'string' ? ev.factionName : undefined,
-        status,
-      };
-    });
+  const calendarEvents: NonNullable<Campaign['calendarEvents']> = sanitizeCalendarEvents(
+    raw.calendarEvents,
+    {
+      year: asNumber(rawCalendar?.year, 1),
+      monthIndex: Math.max(0, asNumber(rawCalendar?.monthIndex, 0)),
+      day: Math.max(1, asNumber(rawCalendar?.day, 1)),
+      hour: Math.min(Math.max(asNumber(rawCalendar?.hour, 12), 0), 23),
+      minute: Math.min(Math.max(asNumber(rawCalendar?.minute, 0), 0), 59),
+    },
+    'manual',
+  );
 
   const campaign: Campaign = {
     id: asString(raw.id, `cmp_migrated_${idx}_${Date.now()}`),
@@ -652,6 +687,7 @@ export function migrateCampaign(raw: unknown, idx = 0): { campaign: Campaign; mi
       monthIndex: Math.max(0, asNumber(rawCalendar?.monthIndex, 0)),
       day: Math.max(1, asNumber(rawCalendar?.day, 1)),
       hour: Math.min(Math.max(asNumber(rawCalendar?.hour, 12), 0), 23),
+      minute: Math.min(Math.max(asNumber(rawCalendar?.minute, 0), 0), 59),
       weather: asString(rawCalendar?.weather, 'Переменная облачность'),
       seasonNote: asString(rawCalendar?.seasonNote, ''),
     },

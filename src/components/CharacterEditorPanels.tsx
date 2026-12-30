@@ -284,6 +284,20 @@ export function CharacterFullEditor({
           />
         </label>
         <label className="space-y-1 block">
+          <span className="text-muted">Год рождения (расчёт возраста)</span>
+          <input
+            type="number"
+            value={character.birthYear ?? ''}
+            onChange={(e) =>
+              update({
+                birthYear: e.target.value === '' ? undefined : Math.round(Number(e.target.value)),
+              })
+            }
+            placeholder="1082"
+            className="w-full px-3 py-2 rounded-lg bg-elevated border border-hairline text-primary font-mono-data"
+          />
+        </label>
+        <label className="space-y-1 block">
           <span className="text-muted">Число особей</span>
           <input
             type="number"

@@ -254,9 +254,13 @@ export default function App() {
         worlds: [nextWorld, ...prev.worlds],
       };
     });
+    const migrationNote =
+      parsed.migrationLog && parsed.migrationLog.length > 0
+        ? ` (${parsed.migrationLog[0]})`
+        : '';
     setNotice(
       parsed.migrated
-        ? `Мир «${imported.title}» импортирован и автоматически обновлён до текущей схемы.`
+        ? `Мир «${imported.title}» импортирован и автоматически обновлён до текущей схемы${migrationNote}`
         : `Мир «${imported.title}» импортирован.`,
     );
   };

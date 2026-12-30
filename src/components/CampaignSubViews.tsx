@@ -71,12 +71,20 @@ import {
 } from '../services/canonTimeline.ts';
 import { CharacterCodexSidebar } from './CharacterCodexSidebar.tsx';
 import { CharacterLifePanel } from './CharacterLifePanel.tsx';
+import { advanceCalendarEventsOnTime } from '../services/calendarEvents.ts';
+import {
+  EVOLUTION_SOURCE_RU_LABELS,
+  evolveCampaignNpcs,
+  normalizeCalendarState,
+  revertCharacterChronologyEntry,
+} from '../services/npcEvolution.ts';
 import { TimelineBookmarksPanel } from './TimelineBookmarksPanel.tsx';
 import { AbilityIcon } from './shared/AbilityIcons.tsx';
 import { GmReviewBadge } from './shared/CustomEntityHelpers.tsx';
 import { CustomGearEditor } from './CustomGearEditor.tsx';
 import { NewAbilityModal } from './NewAbilityModal.tsx';
 import { FamilyTreePanel } from './FamilyTreePanel.tsx';
+import { JsonExamplesMenu } from './JsonExamplesMenu.tsx';
 import {
   CollapsibleModulesPanel,
   DifficultyAndIronManPanel,
@@ -563,6 +571,8 @@ export function CharactersTab({
               </>
             )}
           </button>
+
+          <JsonExamplesMenu world={world} defaultPreviewKind="player" onNotice={onNotice} compact />
         </div>
       </div>
 
@@ -802,9 +812,18 @@ export function CharactersTab({
                   <CharacterLifePanel
                     character={active}
                     defaultDateLabel={`День ${campaign.calendar.day}, ${campaign.calendar.year} г.`}
+                    calendar={campaign.calendar}
+                    world={world}
                     onChange={(nextChar) =>
                       patchCharacterById(active.id, () => nextChar)
                     }
+                    onRevertEntry={(entryId) => {
+                      const res = revertCharacterChronologyEntry(campaign, active.id, entryId);
+                      if (res.reverted) {
+                        onUpdateCampaign(res.updated);
+                      }
+                      onNotice(res.notice);
+                    }}
                   />
                   <CharacterFullEditor
                     section="life"
@@ -1777,35 +1796,77 @@ export function WorldTab({ campaign, world, apiSettings, onUpdateCampaign, onSav
     onNotice?.(summary);
   };
 
-  const handleAdvanceTime = (hours: number) => {
-    const totalHours = campaign.calendar.hour + hours;
-    const daysAdded = Math.floor(totalHours / 24);
-    let nextChars = campaign.characters;
-    let lifeNotice = '';
-    if (daysAdded > 0 && campaign.modules.lifestyleEnabled) {
-      const hero = campaign.characters.find((c) => c.isPlayer);
-      const lifeRes = applyDailyLifestyleDeduction(hero, campaign.modules, daysAdded);
+  const [allowEvolveInventory, setAllowEvolveInventory] = useState(true);
+
+  const handleAdvanceTime = (hours: number, options?: { months?: number; years?: number }) => {
+    const monthsPerYear = Math.max(1, world?.months.length ?? 12);
+    const nextCalendar = normalizeCalendarState(
+      {
+        ...campaign.calendar,
+        year: campaign.calendar.year + Math.round(options?.years ?? 0),
+        monthIndex: campaign.calendar.monthIndex + Math.round(options?.months ?? 0),
+        hour: campaign.calendar.hour + Math.round(hours),
+      },
+      monthsPerYear,
+      30,
+    );
+    const approxDays =
+      Math.floor(hours / 24) +
+      Math.round(options?.months ?? 0) * 30 +
+      Math.round(options?.years ?? 0) * monthsPerYear * 30;
+
+    let working: Campaign = {
+      ...campaign,
+      calendar: nextCalendar,
+    };
+    const noticeParts: string[] = [];
+
+    if (approxDays > 0 && campaign.modules.lifestyleEnabled) {
+      const hero = working.characters.find((c) => c.isPlayer);
+      const lifeRes = applyDailyLifestyleDeduction(hero, working.modules, approxDays);
       if (lifeRes.updatedHero && hero) {
-        nextChars = campaign.characters.map((c) =>
-          c.id === hero.id ? lifeRes.updatedHero! : c,
-        );
+        working = {
+          ...working,
+          characters: working.characters.map((c) =>
+            c.id === hero.id ? lifeRes.updatedHero! : c,
+          ),
+        };
       }
       if (lifeRes.deltas.length > 0) {
-        lifeNotice = ` · ${lifeRes.deltas.join(', ')}`;
+        noticeParts.push(lifeRes.deltas.join(', '));
       }
     }
-    onUpdateCampaign({
-      ...campaign,
-      characters: nextChars,
-      calendar: {
-        ...campaign.calendar,
-        day: campaign.calendar.day + daysAdded,
-        hour: totalHours % 24,
-      },
-    });
-    if (lifeNotice) {
-      onNotice?.(`Прошло ${daysAdded} сут.${lifeNotice}`);
+
+    const calRes = advanceCalendarEventsOnTime(working, world, working.turnCount);
+    working = calRes.updated;
+    if (calRes.notices.length > 0) {
+      noticeParts.push(...calRes.notices);
     }
+
+    const evoRes = evolveCampaignNpcs(working, world, {
+      source: 'time_skip',
+      allowInventoryUpdate: allowEvolveInventory,
+      previousCalendar: campaign.calendar,
+      turnNumber: working.turnCount,
+    });
+    working = evoRes.updated;
+    if (evoRes.notices.length > 0) {
+      noticeParts.push(...evoRes.notices);
+    }
+
+    onUpdateCampaign(working);
+    const skipLabel = options?.years
+      ? `+${options.years} г.`
+      : options?.months
+        ? `+${options.months} мес.`
+        : approxDays > 0
+          ? `+${approxDays} сут.`
+          : `+${hours} ч.`;
+    onNotice?.(
+      noticeParts.length > 0
+        ? `Таймскип (${skipLabel}): ${noticeParts.join(' · ')}`
+        : `Время сдвинуто (${skipLabel}).`,
+    );
   };
 
   return (
@@ -1905,7 +1966,7 @@ export function WorldTab({ campaign, world, apiSettings, onUpdateCampaign, onSav
             </p>
             <p className="text-xs text-muted mt-0.5">{campaign.calendar.weather}</p>
           </div>
-          <div className="flex flex-wrap gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
               onClick={() => handleAdvanceTime(1)}
@@ -1927,6 +1988,36 @@ export function WorldTab({ campaign, world, apiSettings, onUpdateCampaign, onSav
             >
               +1 день
             </button>
+            <button
+              type="button"
+              onClick={() => handleAdvanceTime(24 * 7)}
+              className="px-2.5 py-1 text-xs rounded-md border border-hairline bg-elevated hover:bg-theme-hover text-primary"
+            >
+              +7 дн.
+            </button>
+            <button
+              type="button"
+              onClick={() => handleAdvanceTime(0, { months: 1 })}
+              className="px-2.5 py-1 text-xs rounded-md border border-hairline bg-elevated hover:bg-theme-hover text-primary"
+            >
+              +1 мес.
+            </button>
+            <button
+              type="button"
+              onClick={() => handleAdvanceTime(0, { years: 1 })}
+              className="px-2.5 py-1 text-xs rounded-md border border-hairline bg-elevated hover:bg-theme-hover text-accent"
+            >
+              +1 год
+            </button>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-secondary cursor-pointer ml-1">
+              <input
+                type="checkbox"
+                checked={allowEvolveInventory}
+                onChange={(e) => setAllowEvolveInventory(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              Обновлять инвентарь NPC (без ручных)
+            </label>
           </div>
         </div>
       </section>
@@ -1954,13 +2045,50 @@ export function WorldTab({ campaign, world, apiSettings, onUpdateCampaign, onSav
           <section className="space-y-3">
             <h2 className="text-base font-semibold text-primary">Недавние события за кадром</h2>
             <div className="divide-y divide-[var(--border-hairline)] border border-hairline rounded-xl bg-surface">
-              {campaign.offscreenEvents.slice(0, 5).map((ev) => (
-                <div key={ev.id} className="p-4 space-y-0.5">
-                  <p className="text-xs font-mono-data text-muted">
-                    Ход {ev.turnNumber} · {ev.factionName} · за кадром
-                  </p>
-                  <p className="text-sm text-primary">{ev.summary}</p>
-                  <p className="text-xs text-secondary">{ev.impact}</p>
+              {campaign.offscreenEvents.slice(0, 8).map((ev) => (
+                <div
+                  key={ev.id}
+                  className={`p-4 flex items-start justify-between gap-3 ${ev.reverted ? 'opacity-55' : ''}`}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono-data text-muted">
+                      <span>Ход {ev.turnNumber} · {ev.factionName}</span>
+                      {ev.source && (
+                        <span className="px-1.5 py-0.5 rounded bg-elevated border border-hairline text-[10px] text-accent">
+                          {EVOLUTION_SOURCE_RU_LABELS[ev.source]} ({ev.source})
+                        </span>
+                      )}
+                      {ev.reverted && (
+                        <span className="px-1.5 py-0.5 rounded bg-elevated border border-hairline text-[10px] text-warning">
+                          Откачено
+                        </span>
+                      )}
+                    </div>
+                    <p className={`text-sm text-primary ${ev.reverted ? 'line-through' : ''}`}>
+                      {ev.summary}
+                    </p>
+                    <p className="text-xs text-secondary">{ev.impact}</p>
+                  </div>
+                  {ev.characterId && ev.chronologyEntryId && !ev.reverted && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = revertCharacterChronologyEntry(
+                          campaign,
+                          ev.characterId!,
+                          ev.chronologyEntryId!,
+                        );
+                        if (res.reverted) {
+                          onUpdateCampaign(res.updated);
+                        }
+                        onNotice?.(res.notice);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-elevated border border-hairline text-[11px] text-secondary hover:text-primary shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Откатить
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
