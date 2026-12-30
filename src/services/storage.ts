@@ -1159,7 +1159,7 @@ export function exportStateAsJson(state: AppState, filename?: string): void {
         characters: sanitizeCharactersForExport(camp.characters),
       })),
       mediaStorageNote:
-        'Сгенерированные изображения хранятся локально в IndexedDB (banshee_media_db_v1) и не включены в JSON-экспорт, чтобы не переполнять localStorage.',
+        'Основное автосохранение хранится в IndexedDB (banshee_state_db_v1), а изображения и аватары — отдельно в IndexedDB (banshee_media_db_v1), чтобы не переполнять лимиты localStorage.',
       schemaVersion: SCHEMA_VERSION,
     },
     filename ?? `banshee-backup-${datePart}.json`,

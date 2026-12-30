@@ -19,12 +19,20 @@ import {
   generateImageWithApi,
   getEffectiveImageApiConfig,
 } from '../services/imageGenerator.ts';
+import {
+  formatByteSize,
+  type SaveStatusSnapshot,
+} from '../services/statePersistence.ts';
+import { CacheCleanupButton } from './CacheCleanupButton.tsx';
 
 interface ApiSettingsViewProps {
   apiSettings: ApiSettings;
+  saveStatus?: SaveStatusSnapshot;
+  unusedWorldsCount?: number;
   onUpdate: (next: ApiSettings) => void;
   onExportJson: () => void;
   onImportJson: (raw: string) => void;
+  onClearOldWorldCache?: () => Promise<void> | void;
   onResetAll: () => void;
 }
 
@@ -36,9 +44,12 @@ interface TestState {
 
 export function ApiSettingsView({
   apiSettings,
+  saveStatus,
+  unusedWorldsCount = 0,
   onUpdate,
   onExportJson,
   onImportJson,
+  onClearOldWorldCache,
   onResetAll,
 }: ApiSettingsViewProps) {
   const [selectedProfileId, setSelectedProfileId] = useState<string>(
@@ -209,10 +220,11 @@ export function ApiSettingsView({
             Провайдеры и API-ключи
           </h1>
           <p className="mt-1.5 text-sm text-secondary max-w-2xl">
-            Ключи сохраняются исключительно в localStorage вашего браузера и никогда не записываются на сервер. Импорт старых JSON-бэкапов автоматически обновляется до текущей схемы без потери кампаний.
+            Ключи, миры и кампании сохраняются локально в IndexedDB вашего браузера (изображения и аватары — отдельно, без base64 в основном JSON) и никогда не записываются на сервер.
+            {saveStatus?.byteSize ? ` Текущий размер стейта: ${formatByteSize(saveStatus.byteSize)}.` : ''}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onExportJson}
@@ -229,6 +241,13 @@ export function ApiSettingsView({
             <Upload className="w-3.5 h-3.5" />
             Импорт JSON
           </button>
+          {onClearOldWorldCache && (
+            <CacheCleanupButton
+              unusedWorldsCount={unusedWorldsCount}
+              onExportJson={onExportJson}
+              onConfirmClear={onClearOldWorldCache}
+            />
+          )}
           <input
             ref={fileInputRef}
             type="file"

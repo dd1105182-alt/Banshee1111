@@ -17,17 +17,20 @@ import {
 import { downloadCharacterTemplateJson } from '../services/characterJsonImport.ts';
 import { SafeBackdrop } from './shared/AvatarFallback.tsx';
 import { WorldEditorModal } from './WorldEditorModal.tsx';
+import { CacheCleanupButton } from './CacheCleanupButton.tsx';
 
 interface HubViewProps {
   worlds: WorldSchema[];
   campaigns: Campaign[];
   activeCampaignId: string | null;
   apiSettings?: ApiSettings;
+  unusedWorldsCount?: number;
   onOpenCampaign: (id: string) => void;
   onStartBuilder: (world: WorldSchema) => void;
   onDeleteCampaign: (id: string) => void;
   onExportJson: () => void;
   onImportJson: (raw: string) => void;
+  onClearOldWorldCache?: () => Promise<void> | void;
   onSaveWorld: (world: WorldSchema) => void;
   onDeleteWorld: (worldId: string) => void;
   onImportWorldJson: (raw: string) => void;
@@ -39,11 +42,13 @@ export function HubView({
   campaigns,
   activeCampaignId,
   apiSettings,
+  unusedWorldsCount = 0,
   onOpenCampaign,
   onStartBuilder,
   onDeleteCampaign,
   onExportJson,
   onImportJson,
+  onClearOldWorldCache,
   onSaveWorld,
   onDeleteWorld,
   onImportWorldJson,
@@ -355,7 +360,7 @@ export function HubView({
           <h2 className="font-display text-2xl font-semibold text-primary">Резервные копии</h2>
           <div className="p-5 rounded-2xl bg-surface border border-hairline space-y-4">
             <p className="text-xs text-secondary leading-relaxed">
-              Весь прогресс, листы героев, летописи и настройки хранятся локально в браузере (schemaVersion: 1). Регулярно сохраняйте копию в JSON.
+              Весь прогресс, миры, листы героев и летописи автосохраняются в IndexedDB браузера (изображения и аватары вынесены в отдельное хранилище). Регулярно сохраняйте копию в JSON.
             </p>
             <div className="flex flex-col gap-2">
               <button
@@ -374,6 +379,14 @@ export function HubView({
                 <Upload className="w-3.5 h-3.5" />
                 Импорт JSON
               </button>
+              {onClearOldWorldCache && (
+                <CacheCleanupButton
+                  fullWidth
+                  unusedWorldsCount={unusedWorldsCount}
+                  onExportJson={onExportJson}
+                  onConfirmClear={onClearOldWorldCache}
+                />
+              )}
               <input
                 ref={fileRef}
                 type="file"

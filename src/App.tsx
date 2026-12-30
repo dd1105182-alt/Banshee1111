@@ -23,11 +23,19 @@ import {
   clearAllLocalData,
   exportCampaignAsJson,
   exportStateAsJson,
-  loadAppState,
   parseImportedCampaignJson,
   parseImportedJsonFile,
-  saveAppState,
 } from './services/storage.ts';
+import {
+  clearAllPersistedData,
+  clearOldWorldCache,
+  countUnusedCustomWorlds,
+  formatByteSize,
+  loadAppStateAsync,
+  saveAppStateAsync,
+  type SaveStatusSnapshot,
+} from './services/statePersistence.ts';
+import { SaveStatusBadge } from './components/SaveStatusBadge.tsx';
 import { createCampaignFromBuilder, type BuilderDraft } from './services/pipeline.ts';
 import { parseImportedWorldJson } from './services/worlds.ts';
 import { HubView } from './components/HubView.tsx';
@@ -45,7 +53,12 @@ import {
 } from './components/CampaignSubViews.tsx';
 
 export default function App() {
-  const [state, setState] = useState<AppState>(() => loadAppState());
+  const [state, setState] = useState<AppState>(INITIAL_STATE);
+  const [hydrated, setHydrated] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatusSnapshot>({
+    status: 'loading',
+    backend: 'indexeddb',
+  });
   const [route, setRoute] = useState<AppRoute>('hub');
   const [subTab, setSubTab] = useState<CampaignSubTab>('play');
   const [builderWorld, setBuilderWorld] = useState<WorldSchema | null>(null);
@@ -56,25 +69,95 @@ export default function App() {
 
   const latestStateRef = useRef<AppState>(state);
   latestStateRef.current = state;
+  const hydratedRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const saveSeqRef = useRef(0);
 
-  // Debounce localStorage persistence so rapid typing never causes synchronous jank
+  const runPersist = useCallback(async (snapshot: AppState) => {
+    const seq = ++saveSeqRef.current;
+    setSaveStatus((prev) => ({ ...prev, status: 'saving' }));
+    const res = await saveAppStateAsync(snapshot);
+    if (seq !== saveSeqRef.current) return res;
+    setSaveStatus(res);
+    if (res.status === 'memory_fallback' && res.error) {
+      setNotice(res.error);
+    }
+    return res;
+  }, []);
+
+  // Hydrate full state from IndexedDB on mount (auto-migrating legacy localStorage if present)
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const result = saveAppState(latestStateRef.current);
-      if (!result.ok && result.error) {
-        setNotice(result.error);
+    let cancelled = false;
+    (async () => {
+      const loaded = await loadAppStateAsync();
+      if (cancelled) return;
+      hydratedRef.current = true;
+      latestStateRef.current = loaded.state;
+      setState(loaded.state);
+      setHydrated(true);
+      setSaveStatus({
+        status: loaded.backend === 'memory' ? 'memory_fallback' : 'saved',
+        backend: loaded.backend,
+        lastSavedAt: loaded.lastSavedAt ?? new Date().toISOString(),
+        byteSize: loaded.byteSize,
+        error: loaded.warning,
+      });
+      if (loaded.migratedFromLocalStorage) {
+        setNotice(
+          `Сохранение перенесено в IndexedDB${loaded.rehydratedImages > 0 ? ` (изображений вынесено: ${loaded.rehydratedImages})` : ''}.`,
+        );
+      } else if (loaded.warning) {
+        setNotice(loaded.warning);
       }
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [state]);
-
-  // Flush pending autosave on tab hide / reload
-  useEffect(() => {
-    const flush = () => {
-      saveAppState(latestStateRef.current);
+    })();
+    return () => {
+      cancelled = true;
     };
-    window.addEventListener('beforeunload', flush);
-    return () => window.removeEventListener('beforeunload', flush);
+  }, []);
+
+  // Debounce IndexedDB autosave after every turn/edit (only after initial hydration completes)
+  useEffect(() => {
+    if (!hydrated || !hydratedRef.current) return;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void runPersist(latestStateRef.current);
+    }, 220);
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [state, hydrated, runPersist]);
+
+  // Flush pending autosave immediately on tab hide, pagehide, or reload
+  useEffect(() => {
+    const flushNow = () => {
+      if (!hydratedRef.current) return;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      void saveAppStateAsync(latestStateRef.current).then((res) => {
+        setSaveStatus(res);
+      });
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('beforeunload', flushNow);
+    };
   }, []);
 
   // Apply reading theme attribute on root element
@@ -265,8 +348,26 @@ export default function App() {
     );
   };
 
+  const handleClearOldWorldCache = useCallback(async () => {
+    const result = await clearOldWorldCache(latestStateRef.current);
+    latestStateRef.current = result.updatedState;
+    setState(result.updatedState);
+    const saved = await runPersist(result.updatedState);
+    const parts: string[] = [];
+    if (result.removedWorlds > 0) parts.push(`удалено миров: ${result.removedWorlds}`);
+    if (result.removedImages > 0) parts.push(`очищено изображений: ${result.removedImages}`);
+    if (result.removedLegacyStorage) parts.push('очищен старый кэш localStorage');
+    const sizeInfo = saved.byteSize ? ` · размер стейта: ${formatByteSize(saved.byteSize)}` : '';
+    setNotice(
+      parts.length > 0
+        ? `Кэш очищен (${parts.join(', ')})${sizeInfo}.`
+        : `Неиспользуемых данных не найдено${sizeInfo}.`,
+    );
+  }, [runPersist]);
+
   const handleResetAll = () => {
     clearAllLocalData();
+    void clearAllPersistedData();
     setState(INITIAL_STATE);
     setRoute('hub');
     setSubTab('play');
@@ -334,6 +435,22 @@ export default function App() {
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          <SaveStatusBadge
+            snapshot={saveStatus}
+            onClick={() => {
+              if (saveStatus.error) {
+                setNotice(saveStatus.error);
+              } else {
+                void runPersist(latestStateRef.current).then((res) => {
+                  if (res.status === 'saved') {
+                    setNotice(
+                      `Сохранено в IndexedDB${res.byteSize ? ` (${formatByteSize(res.byteSize)})` : ''}.`,
+                    );
+                  }
+                });
+              }
+            }}
+          />
           <button
             type="button"
             onClick={() => {
@@ -361,11 +478,13 @@ export default function App() {
             campaigns={state.campaigns}
             activeCampaignId={state.activeCampaignId}
             apiSettings={state.apiSettings}
+            unusedWorldsCount={countUnusedCustomWorlds(state)}
             onOpenCampaign={handleOpenCampaign}
             onStartBuilder={handleStartBuilder}
             onDeleteCampaign={handleDeleteCampaign}
             onExportJson={() => exportStateAsJson(state)}
             onImportJson={handleImportJson}
+            onClearOldWorldCache={handleClearOldWorldCache}
             onSaveWorld={handleSaveWorld}
             onDeleteWorld={handleDeleteWorld}
             onImportWorldJson={handleImportWorldJson}
@@ -386,9 +505,12 @@ export default function App() {
         {route === 'api-settings' && (
           <ApiSettingsView
             apiSettings={state.apiSettings}
+            saveStatus={saveStatus}
+            unusedWorldsCount={countUnusedCustomWorlds(state)}
             onUpdate={(next) => setState((prev) => ({ ...prev, apiSettings: next }))}
             onExportJson={() => exportStateAsJson(state)}
             onImportJson={handleImportJson}
+            onClearOldWorldCache={handleClearOldWorldCache}
             onResetAll={handleResetAll}
           />
         )}
